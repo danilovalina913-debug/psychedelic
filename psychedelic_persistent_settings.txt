@@ -17,8 +17,8 @@
 	  * Players + NPCs (any Model with a Humanoid), local player excluded
 	  * Dead are removed automatically, new / respawned are attached instantly
 	  * Event-driven discovery, cached parts, one 30 Hz maintenance pass; no target limit
-	- Aim tab: hold Left/Right/Middle Mouse, smooth head aim, animated segmented FOV,
-	  target avatar/name/HP panel; settings persist independently from Camera FOV
+	- Aim tab: fixed Hold + Mouse method, instant Head/Torso/Nearest targeting,
+	  prediction, automatic FOV/ticks/reticle and target avatar/name/HP panel
 	- Self Chams: classic/layered clothing is hidden locally and restored on off
 	- Misc Camera FOV: smooth 30-120 degree view, original game FOV restored on off
 	- Sliders: only ONE slider / palette can be dragged at a time (global lock),
@@ -3282,7 +3282,8 @@ do
 	setSub("Chams")
 end
 --------------------------------------------------------------------
--- AIM: hold mouse bind, smooth camera, animated segmented FOV, target HUD
+-- AIM: fixed Hold + Mouse method, instant lock, target parts, prediction,
+-- automatic FOV/ticks/reticle and Liquid Glass target HUD
 --------------------------------------------------------------------
 do
 	local MOUSE_NAMES = {
@@ -3290,6 +3291,16 @@ do
 		[Enum.UserInputType.MouseButton2] = "Right Mouse",
 		[Enum.UserInputType.MouseButton3] = "Middle Mouse",
 	}
+	local PARTS = {
+		Head = { "Head" },
+		Torso = { "UpperTorso", "Torso", "HumanoidRootPart" },
+		Nearest = {
+			"Head", "UpperTorso", "Torso", "HumanoidRootPart", "LowerTorso",
+			"LeftUpperArm", "RightUpperArm", "LeftUpperLeg", "RightUpperLeg",
+			"Left Arm", "Right Arm", "Left Leg", "Right Leg",
+		},
+	}
+	local TARGET_MODES = { "Head", "Torso", "Nearest" }
 	local stored = type(savedSettings.extras.aim) == "table" and savedSettings.extras.aim or {}
 	savedSettings.extras.aim = stored
 	local function savedNumber(value, fallback, minValue, maxValue)
@@ -3298,27 +3309,32 @@ do
 		return math.clamp(value, minValue, maxValue)
 	end
 	local savedBind = MOUSE_NAMES[stored.bind] and stored.bind or nil
-	-- Older/table-only saves may contain the enum name as a string.
 	if type(stored.bind) == "string" then
-		for inputType, name in pairs(MOUSE_NAMES) do
+		for inputType in pairs(MOUSE_NAMES) do
 			if inputType.Name == stored.bind then savedBind = inputType end
 		end
 	end
 	Aim.Enabled = false
 	Aim.InputDown = false
-	Aim.Smooth = savedNumber(stored.smooth, 12, 1, 30)
-	Aim.FOV = savedNumber(stored.fov, 120, 40, 300)
-	Aim.ShowFOV = stored.showFov ~= false
+	Aim.Mode = "Hold"
+	Aim.Method = "Mouse"
+	Aim.TargetPart = PARTS[stored.targetPart] and stored.targetPart or "Head"
+	Aim.FOV = savedNumber(stored.fov, 150, 20, 600)
+	Aim.Prediction = savedNumber(stored.prediction, 0, 0, 200)
 	Aim.VisibleOnly = stored.visibleOnly ~= false
-	Aim.ShowTarget = stored.showTarget ~= false
 	Aim.Bind = savedBind or Enum.UserInputType.MouseButton2
+	local moveMouse = mousemoverel
 	local aimAlive = true
 	local renderFailed = false
 	local savePending = false
+	local capturing = false
+	local capturedAt = 0
+	local clearTarget
 	local function persist()
 		stored.enabled = Aim.Enabled
-		stored.smooth, stored.fov = Aim.Smooth, Aim.FOV
-		stored.showFov, stored.visibleOnly, stored.showTarget = Aim.ShowFOV, Aim.VisibleOnly, Aim.ShowTarget
+		stored.targetPart = Aim.TargetPart
+		stored.fov, stored.prediction = Aim.FOV, Aim.Prediction
+		stored.visibleOnly = Aim.VisibleOnly
 		stored.bind = Aim.Bind.Name
 		if savePending then return end
 		savePending = true
@@ -3328,7 +3344,7 @@ do
 		end)
 	end
 	----------------------------------------------------------------
-	-- Page and controls use the existing Psychedelic components.
+	-- Page: only the requested controls, using the original UI style.
 	----------------------------------------------------------------
 	local page = new("Frame", {
 		Name = "AimPage", Position = UDim2.fromOffset(0, 54),
@@ -3339,30 +3355,22 @@ do
 	local scroll = new("ScrollingFrame", {
 		Name = "AimScroll", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
 		BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = WHITE,
-		CanvasSize = UDim2.new(0, 0, 0, 526), Parent = page,
+		CanvasSize = UDim2.new(0, 0, 0, 432), Parent = page,
 	})
 	local function makeCard(y, height, title, description)
 		local panel = glassPanel(scroll, UDim2.fromOffset(14, y), UDim2.new(1, -28, 0, height), 14, 0.88)
 		textLabel({
 			Text = title, Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = WHITE,
-			Position = UDim2.fromOffset(16, 14), Size = UDim2.fromOffset(260, 22), Parent = panel,
+			Position = UDim2.fromOffset(16, 12), Size = UDim2.fromOffset(300, 22), Parent = panel,
 		})
 		if description then
 			textLabel({
 				Text = description, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = SUB,
-				TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(16, 39),
-				Size = UDim2.new(1, -32, 0, 18), Parent = panel,
+				TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(16, 35),
+				Size = UDim2.new(1, -32, 0, 17), Parent = panel,
 			})
 		end
 		return panel
-	end
-	local function headerSwitch(panel, initial, callback)
-		local switch
-		switch = makeSwitch(panel, UDim2.new(1, -14, 0, 15), Vector2.new(1, 0), initial, function(v)
-			switch.Set(v)
-			callback(v)
-		end)
-		return switch
 	end
 	local function addSlider(panel, y, title, minValue, maxValue, step, value, format, callback)
 		textLabel({
@@ -3375,7 +3383,7 @@ do
 			Position = UDim2.new(1, -14, 0, y), Size = UDim2.fromOffset(80, 18), Parent = panel,
 		})
 		makeSlider(panel, {
-			pos = UDim2.fromOffset(16, y + 28), size = UDim2.new(1, -32, 0, 6),
+			pos = UDim2.fromOffset(16, y + 27), size = UDim2.new(1, -32, 0, 6),
 			min = minValue, max = maxValue, step = step, value = value,
 			label = valueLabel, idleColor = SUB, format = format, onChange = callback,
 		})
@@ -3384,67 +3392,116 @@ do
 		textLabel({
 			Text = title, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = SUB,
 			TextYAlignment = Enum.TextYAlignment.Center, Position = UDim2.fromOffset(16, y),
-			Size = UDim2.fromOffset(220, 36), Parent = panel,
+			Size = UDim2.fromOffset(220, 34), Parent = panel,
 		})
 		local switch
-		switch = makeSwitch(panel, UDim2.new(1, -14, 0, y + 7), Vector2.new(1, 0), initial, function(v)
+		switch = makeSwitch(panel, UDim2.new(1, -14, 0, y + 5), Vector2.new(1, 0), initial, function(v)
 			switch.Set(v)
 			callback(v)
 		end)
 		return switch
 	end
-	local mainCard = makeCard(32, 190, "Aim Assist", "Hold the bind · closest head inside the FOV")
+	local function addDropdown(panel, y, title, options, initial, callback)
+		textLabel({
+			Text = title, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = SUB,
+			TextYAlignment = Enum.TextYAlignment.Center, Position = UDim2.fromOffset(16, y),
+			Size = UDim2.fromOffset(160, 32), Parent = panel,
+		})
+		local index = initial
+		local menu
+		local button = new("TextButton", {
+			AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, y + 2),
+			Size = UDim2.fromOffset(138, 30), BackgroundColor3 = WHITE, BackgroundTransparency = 0.92,
+			Text = options[index], Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = TEXT,
+			AutoButtonColor = false, BorderSizePixel = 0, Parent = panel,
+		}, { corner(nil, 9) })
+		stroke(button, 0.7, 1)
+		button.Activated:Connect(function()
+			play("Tab")
+			if menu then
+				menu:Destroy()
+				menu = nil
+				return
+			end
+			menu = new("Frame", {
+				Name = "TargetPartMenu", AnchorPoint = Vector2.new(1, 0),
+				Position = UDim2.new(1, -14, 0, y + 36), Size = UDim2.fromOffset(138, 8 + #options * 30),
+				BackgroundColor3 = Color3.fromRGB(14, 14, 18), BackgroundTransparency = 0.06,
+				BorderSizePixel = 0, ZIndex = 50, Parent = panel,
+			}, { corner(nil, 10) })
+			stroke(menu, 0.55, 1)
+			for i, name in ipairs(options) do
+				local option = new("TextButton", {
+					Position = UDim2.fromOffset(6, 4 + (i - 1) * 30), Size = UDim2.new(1, -12, 0, 28),
+					BackgroundColor3 = WHITE, BackgroundTransparency = i == index and 0.84 or 0.97,
+					Text = name, Font = Enum.Font.GothamBold, TextSize = 11,
+					TextColor3 = i == index and WHITE or SUB, AutoButtonColor = false,
+					BorderSizePixel = 0, ZIndex = 51, Parent = menu,
+				}, { corner(nil, 8) })
+				option.Activated:Connect(function()
+					play("Click")
+					index = i
+					button.Text = name
+					if menu then menu:Destroy(); menu = nil end
+					callback(i, name)
+				end)
+			end
+		end)
+	end
+	local mainCard = makeCard(22, 142, "Aim Assist", "Hold + Mouse + Instant · fixed automatically")
 	new("Frame", {
-		Position = UDim2.fromOffset(14, 68), Size = UDim2.new(1, -28, 0, 1),
+		Position = UDim2.fromOffset(14, 53), Size = UDim2.new(1, -28, 0, 1),
 		BackgroundColor3 = WHITE, BackgroundTransparency = 0.9, BorderSizePixel = 0, Parent = mainCard,
 	})
 	local aimSwitch
-	aimSwitch = makeSwitch(mainCard, UDim2.new(1, -14, 0, 15), Vector2.new(1, 0), false, function(v)
+	aimSwitch = makeSwitch(mainCard, UDim2.new(1, -14, 0, 13), Vector2.new(1, 0), false, function(v)
 		if v then renderFailed = false end
 		Aim.Enabled = v
 		Aim.InputDown = false
+		if clearTarget then clearTarget() end
 		aimSwitch.Set(v)
 		persist()
-		notify("Aim Assist: " .. (v and "ON" or "OFF"))
+		notify("Aim Assist: " .. (v and "ON · hold " .. MOUSE_NAMES[Aim.Bind] or "OFF"))
 	end)
 	textLabel({
 		Text = "Mouse bind", Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = SUB,
-		TextYAlignment = Enum.TextYAlignment.Center, Position = UDim2.fromOffset(16, 78),
-		Size = UDim2.fromOffset(160, 34), Parent = mainCard,
+		TextYAlignment = Enum.TextYAlignment.Center, Position = UDim2.fromOffset(16, 59),
+		Size = UDim2.fromOffset(160, 32), Parent = mainCard,
 	})
 	local bindButton = new("TextButton", {
-		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 81),
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 61),
 		Size = UDim2.fromOffset(138, 30), BackgroundColor3 = WHITE, BackgroundTransparency = 0.92,
 		Text = MOUSE_NAMES[Aim.Bind], Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = TEXT,
 		AutoButtonColor = false, BorderSizePixel = 0, Parent = mainCard,
 	}, { corner(nil, 9) })
 	stroke(bindButton, 0.7, 1)
-	addSlider(mainCard, 124, "Aim speed", 1, 30, 1, Aim.Smooth,
-		function(v) return string.format("%d", v) end, function(v)
-			Aim.Smooth = v
-			persist()
-		end)
-	local fovCard = makeCard(232, 122, "Animated FOV", "Dual rotating segments · lock pulse")
-	headerSwitch(fovCard, Aim.ShowFOV, function(v)
-		Aim.ShowFOV = v
+	local initialPart = table.find(TARGET_MODES, Aim.TargetPart) or 1
+	addDropdown(mainCard, 96, "Target Part", TARGET_MODES, initialPart, function(_, name)
+		Aim.TargetPart = name
+		if clearTarget then clearTarget() end
 		persist()
 	end)
-	addSlider(fovCard, 58, "Radius", 40, 300, 5, Aim.FOV,
+	local tuningCard = makeCard(174, 218, "FOV & Targeting", "One target per hold · no target switching")
+	addSlider(tuningCard, 54, "FOV Radius", 20, 600, 5, Aim.FOV,
 		function(v) return string.format("%d px", v) end, function(v)
 			Aim.FOV = v
 			persist()
 		end)
-	local targetCard = makeCard(364, 146, "Target / HUD", "Players only · no team or distance restriction")
-	addToggleRow(targetCard, 58, "Visible only", Aim.VisibleOnly, function(v)
+	addSlider(tuningCard, 108, "Prediction", 0, 200, 5, Aim.Prediction,
+		function(v) return string.format("%d ms", v) end, function(v)
+			Aim.Prediction = v
+			persist()
+		end)
+	addToggleRow(tuningCard, 158, "Visible Check", Aim.VisibleOnly, function(v)
 		Aim.VisibleOnly = v
 		persist()
 	end)
-	addToggleRow(targetCard, 98, "Target info panel", Aim.ShowTarget, function(v)
-		Aim.ShowTarget = v
-		persist()
-	end)
-	local capturing = false
-	local capturedAt = 0
+	textLabel({
+		Text = "FOV circle + ticks + lock reticle: always ON",
+		Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = GREEN,
+		TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(16, 196),
+		Size = UDim2.new(1, -32, 0, 14), Parent = tuningCard,
+	})
 	local function refreshBind()
 		bindButton.Text = capturing and "Click a mouse button..." or MOUSE_NAMES[Aim.Bind]
 		bindButton.TextColor3 = capturing and GOLD or TEXT
@@ -3459,40 +3516,41 @@ do
 		end
 		capturing = not capturing
 		Aim.InputDown = false
+		if clearTarget then clearTarget() end
 		refreshBind()
 	end)
-	Aim.HandleInput = function(input, gameProcessed)
-		if capturing then
-			if input.UserInputType == Enum.UserInputType.Keyboard then
-				if input.KeyCode == Enum.KeyCode.Escape then
-					capturing = false
-					refreshBind()
-					return true
-				end
-				return false
-			end
-			if MOUSE_NAMES[input.UserInputType] then
-				Aim.Bind = input.UserInputType
-				capturedAt = os.clock()
+	-- Binding capture uses InputBegan; hold state itself is polled every frame.
+	Aim.HandleInput = function(input, _gameProcessed)
+		if not capturing then return false end
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			if input.KeyCode == Enum.KeyCode.Escape then
 				capturing = false
 				refreshBind()
-				persist()
-				notify("Aim bind: " .. MOUSE_NAMES[Aim.Bind])
 				return true
 			end
 			return false
 		end
-		if listening or gameProcessed or not Aim.Enabled then return false end
-		if input.UserInputType == Aim.Bind then
-			Aim.InputDown = true
+		if MOUSE_NAMES[input.UserInputType] then
+			Aim.Bind = input.UserInputType
+			capturedAt = os.clock()
+			capturing = false
+			refreshBind()
+			persist()
+			notify("Aim bind: " .. MOUSE_NAMES[Aim.Bind])
 			return true
 		end
 		return false
 	end
 	bind(UIS.InputEnded, function(input)
-		if input.UserInputType == Aim.Bind then Aim.InputDown = false end
+		if input.UserInputType == Aim.Bind then
+			Aim.InputDown = false
+			if clearTarget then clearTarget() end
+		end
 	end)
-	bind(UIS.WindowFocusReleased, function() Aim.InputDown = false end)
+	bind(UIS.WindowFocusReleased, function()
+		Aim.InputDown = false
+		if clearTarget then clearTarget() end
+	end)
 	table.insert(features, {
 		Name = "Aim", Bind = nil,
 		Restore = function()
@@ -3502,13 +3560,19 @@ do
 		end,
 	})
 	----------------------------------------------------------------
-	-- Animated FOV. Dashes are positioned once; per-frame work is only
-	-- two rotations and two UIScale updates, not dozens of GUI rebuilds.
+	-- Always-on FOV circle, dual rotating tick rings and lock reticle.
 	----------------------------------------------------------------
 	local fovRoot = new("Frame", {
 		Name = "AimFov", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 0),
 		BackgroundTransparency = 1, Visible = false, Parent = floatGui,
 	})
+	local baseCircle = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(200, 200), BackgroundColor3 = ACCENT,
+		BackgroundTransparency = 0.975, BorderSizePixel = 0, Parent = fovRoot,
+	}, { pill() })
+	local baseCircleStroke = stroke(baseCircle, 0.6, 1)
+	local circleScale = new("UIScale", { Parent = baseCircle })
 	local ringSegments = {}
 	local function makeRing(radius, count, length, thickness, transparency)
 		local ring = new("Frame", {
@@ -3536,13 +3600,38 @@ do
 		Size = UDim2.fromOffset(4, 4), BackgroundColor3 = ACCENT,
 		BackgroundTransparency = 0.1, BorderSizePixel = 0, Parent = fovRoot,
 	}, { pill() })
+	local lockLine = new("Frame", {
+		Name = "AimLockLine", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 2),
+		BackgroundColor3 = GREEN, BackgroundTransparency = 0.42, BorderSizePixel = 0,
+		Visible = false, ZIndex = 5, Parent = floatGui,
+	})
+	local reticle = new("Frame", {
+		Name = "AimLockReticle", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(30, 30),
+		BackgroundTransparency = 1, Visible = false, ZIndex = 6, Parent = floatGui,
+	}, { pill() })
+	local reticleStroke = stroke(reticle, 0.08, 1.8, GREEN)
+	new("UIGradient", {
+		Rotation = 0, Transparency = seq({ 0, 0 }, { 0.24, 0 }, { 0.25, 1 }, { 0.49, 1 }, { 0.5, 0 }, { 0.74, 0 }, { 0.75, 1 }, { 1, 1 }),
+		Parent = reticleStroke,
+	})
+	local reticleDot = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(4, 4), BackgroundColor3 = GREEN, BorderSizePixel = 0,
+		ZIndex = 7, Parent = reticle,
+	}, { pill() })
+	local reticleScale = new("UIScale", { Parent = reticle })
 	local lockedVisual = false
 	local function paintLock(locked)
 		if lockedVisual == locked then return end
 		lockedVisual = locked
 		local color = locked and GREEN or ACCENT
+		baseCircle.BackgroundColor3 = color
+		baseCircleStroke.Color = color
 		for _, segment in ipairs(ringSegments) do segment.BackgroundColor3 = color end
 		centerDot.BackgroundColor3 = color
+		reticleStroke.Color = color
+		reticleDot.BackgroundColor3 = color
+		lockLine.BackgroundColor3 = color
 	end
 	----------------------------------------------------------------
 	-- Bottom floating target card: cached avatar + display/name + health.
@@ -3584,29 +3673,33 @@ do
 		Size = UDim2.fromScale(1, 1), BackgroundColor3 = GREEN, BorderSizePixel = 0, Parent = healthTrack,
 	}, { pill() })
 	local thumbnails, thumbnailPending = {}, {}
-	local targetPlayer, targetChar, targetHumanoid = nil, nil, nil
+	local targetPlayer, targetChar, targetHumanoid, targetPart = nil, nil, nil, nil
 	local lockPulse, healthAccumulator = 0, 0
 	local lastHealth = -1
-	local function clearTarget()
-		targetPlayer, targetChar, targetHumanoid = nil, nil, nil
+	clearTarget = function()
+		targetPlayer, targetChar, targetHumanoid, targetPart = nil, nil, nil, nil
 		targetPanel.Visible = false
+		reticle.Visible = false
+		lockLine.Visible = false
 		lastHealth = -1
 		paintLock(false)
 	end
-	local function setTarget(player, char, humanoid)
-		if targetPlayer == player and targetChar == char then
+	local function setTarget(player, char, humanoid, part)
+		if targetPlayer == player and targetChar == char and targetPart == part then
 			targetHumanoid = humanoid
 			return
 		end
-		targetPlayer, targetChar, targetHumanoid = player, char, humanoid
+		targetPlayer, targetChar, targetHumanoid, targetPart = player, char, humanoid, part
 		lockPulse = 1
 		lastHealth = -1
 		targetName.Text = player.DisplayName
 		targetUser.Text = "@" .. player.Name
 		targetAvatar.Image = thumbnails[player.UserId] or ""
-		targetPanel.Visible = Aim.ShowTarget
+		targetPanel.Visible = true
 		targetScale.Scale = 0.92
+		reticleScale.Scale = 1.65
 		tween(targetScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
+		tween(reticleScale, 0.35, { Scale = 1 }, Enum.EasingStyle.Back)
 		paintLock(true)
 		if not thumbnails[player.UserId] and not thumbnailPending[player.UserId] then
 			thumbnailPending[player.UserId] = true
@@ -3626,47 +3719,80 @@ do
 		thumbnails[player.UserId], thumbnailPending[player.UserId] = nil, nil
 		if targetPlayer == player then clearTarget() end
 	end)
+	----------------------------------------------------------------
+	-- Target engine transferred from the previous working Aim.
+	----------------------------------------------------------------
+	local function getCenter(camera)
+		if UIS.MouseBehavior == Enum.MouseBehavior.LockCenter then
+			local viewport = camera.ViewportSize
+			return Vector2.new(viewport.X / 2, viewport.Y / 2)
+		end
+		return UIS:GetMouseLocation()
+	end
 	local rayParams = RaycastParams.new()
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
 	rayParams.IgnoreWater = true
+	rayParams.RespectCanCollide = true
 	local rayIgnore = {}
-	local function findTarget(camera, mouse)
-		local bestDistance = Aim.FOV
-		local bestPlayer, bestChar, bestHumanoid, bestPart = nil, nil, nil, nil
-		rayIgnore[1] = LocalPlayer.Character
+	local function isVisible(camera, part, char)
+		rayIgnore[1], rayIgnore[2], rayIgnore[3] = char, camera, LocalPlayer.Character
 		rayParams.FilterDescendantsInstances = rayIgnore
+		local origin = camera.CFrame.Position
+		return workspace:Raycast(origin, part.Position - origin, rayParams) == nil
+	end
+	local function validPlayer(player)
+		if player == LocalPlayer then return nil end
+		local char = player.Character
+		if not char then return nil end
+		local humanoid = char:FindFirstChildOfClass("Humanoid")
+		if not humanoid or humanoid.Health <= 0 then return nil end
+		return char, humanoid
+	end
+	local function screenDistance(point, center)
+		local dx, dy = point.X - center.X, point.Y - center.Y
+		return math.sqrt(dx * dx + dy * dy)
+	end
+	local function findTarget(camera, center)
+		local bestPlayer, bestChar, bestHumanoid, bestPart = nil, nil, nil, nil
+		local bestDistance = Aim.FOV
+		local mode = Aim.TargetPart
 		for _, player in ipairs(Players:GetPlayers()) do
-			if player ~= LocalPlayer then
-				local char = player.Character
-				local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-				local part = char and char:FindFirstChild("Head")
-				if humanoid and humanoid.Health > 0 and part and part:IsA("BasePart") then
-					local point, onScreen = camera:WorldToScreenPoint(part.Position)
-					if onScreen then
-						local screenPoint = Vector2.new(point.X, point.Y)
-						local distance = (screenPoint - mouse).Magnitude
-						if distance < bestDistance then
-							local visible = true
-							if Aim.VisibleOnly then
-								local hit = workspace:Raycast(camera.CFrame.Position, part.Position - camera.CFrame.Position, rayParams)
-								visible = not hit or hit.Instance:IsDescendantOf(char)
-							end
-							if visible then
-								bestDistance = distance
+			local char, humanoid = validPlayer(player)
+			if char then
+				for _, name in ipairs(PARTS[mode] or PARTS.Head) do
+					local part = char:FindFirstChild(name)
+					if part and part:IsA("BasePart") then
+						local point, onScreen = camera:WorldToViewportPoint(part.Position)
+						if onScreen then
+							local distance = screenDistance(point, center)
+							if distance < bestDistance and (not Aim.VisibleOnly or isVisible(camera, part, char)) then
 								bestPlayer, bestChar, bestHumanoid, bestPart = player, char, humanoid, part
+								bestDistance = distance
 							end
 						end
+						if mode ~= "Nearest" then break end
 					end
 				end
 			end
 		end
 		return bestPlayer, bestChar, bestHumanoid, bestPart
 	end
+	local function stillValid(camera, center)
+		if not targetPlayer or not targetPart or not targetPart.Parent then return false end
+		local char, humanoid = validPlayer(targetPlayer)
+		if not char or char ~= targetChar or not targetPart:IsDescendantOf(char) then return false end
+		targetHumanoid = humanoid
+		local point, onScreen = camera:WorldToViewportPoint(targetPart.Position)
+		if not onScreen or screenDistance(point, center) > Aim.FOV * 1.5 then return false end
+		if Aim.VisibleOnly and not isVisible(camera, targetPart, char) then return false end
+		return true
+	end
 	local renderName = "Psychedelic_Aim_Render"
+	local mouseSupportWarned = false
 	local function updateAim(dt)
 		if not Aim.Enabled then
-			if fovRoot.Visible then fovRoot.Visible = false end
-			if targetPlayer then clearTarget() end
+			fovRoot.Visible = false
+			if targetPlayer or targetPanel.Visible then clearTarget() end
 			return
 		end
 		local camera = workspace.CurrentCamera
@@ -3675,34 +3801,66 @@ do
 			clearTarget()
 			return
 		end
-		local mouse = UIS:GetMouseLocation()
-		fovRoot.Position = UDim2.fromOffset(mouse.X, mouse.Y)
-		if fovRoot.Visible ~= Aim.ShowFOV then fovRoot.Visible = Aim.ShowFOV end
-		if Aim.InputDown then
-			local player, char, humanoid, part = findTarget(camera, mouse)
-			if player then
-				setTarget(player, char, humanoid)
-				local desired = CFrame.lookAt(camera.CFrame.Position, part.Position)
-				camera.CFrame = camera.CFrame:Lerp(desired, 1 - math.exp(-math.min(dt, 0.1) * Aim.Smooth))
-			elseif targetPlayer or targetPanel.Visible then
-				clearTarget()
+		local center = getCenter(camera)
+		fovRoot.Position = UDim2.fromOffset(center.X, center.Y)
+		fovRoot.Visible = true
+		local down = UIS:IsMouseButtonPressed(Aim.Bind)
+		local active = not holder.Visible and not capturing and down
+		Aim.InputDown = active
+		if active and not moveMouse then
+			if not mouseSupportWarned then
+				mouseSupportWarned = true
+				warn("[Psychedelic Aim] mousemoverel is required for Mouse method")
+				notify("Aim: this executor does not support mousemoverel")
+			end
+			if targetPlayer then clearTarget() end
+		elseif active then
+			-- Sticky is automatic: never switch to a closer target while the
+			-- current one remains valid during this physical button hold.
+			if not stillValid(camera, center) then
+				local player, char, humanoid, part = findTarget(camera, center)
+				if player then setTarget(player, char, humanoid, part) else clearTarget() end
+			end
+			if targetPart then
+				local position = targetPart.Position
+				local prediction = Aim.Prediction / 1000
+				if prediction > 0 then position += targetPart.AssemblyLinearVelocity * prediction end
+				local point, onScreen = camera:WorldToViewportPoint(position)
+				if onScreen then
+					-- Instant Mouse method: no smoothing and no Camera.CFrame writes.
+					moveMouse(point.X - center.X, point.Y - center.Y)
+				end
 			end
 		elseif targetPlayer then
 			clearTarget()
 		end
-		local locked = targetPlayer ~= nil
+		local locked = targetPlayer ~= nil and targetPart ~= nil
 		paintLock(locked)
 		lockPulse = math.max(0, lockPulse - dt * 2.8)
 		local time = os.clock()
 		local pulse = locked and 1 + math.sin(time * 12) * 0.025 or 1 + math.sin(time * 3) * 0.01
 		local scale = Aim.FOV / 100 * pulse * (1 + lockPulse * 0.1)
+		circleScale.Scale = scale
 		outerScale.Scale = scale
 		innerScale.Scale = scale
-		outerRing.Rotation = (time * (locked and 90 or 22)) % 360
-		innerRing.Rotation = (-time * (locked and 125 or 35)) % 360
-		local showTargetPanel = locked and Aim.ShowTarget
-		if targetPanel.Visible ~= showTargetPanel then targetPanel.Visible = showTargetPanel end
-		if showTargetPanel then
+		outerRing.Rotation = (time * (locked and 100 or 22)) % 360
+		innerRing.Rotation = (-time * (locked and 140 or 35)) % 360
+		reticle.Rotation = (time * 220) % 360
+		if locked then
+			local point = camera:WorldToViewportPoint(targetPart.Position)
+			reticle.Visible = true
+			lockLine.Visible = true
+			reticle.Position = UDim2.fromOffset(point.X, point.Y)
+			local dx, dy = point.X - center.X, point.Y - center.Y
+			lockLine.Position = UDim2.fromOffset(center.X + dx / 2, center.Y + dy / 2)
+			lockLine.Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy), 2)
+			lockLine.Rotation = math.deg(math.atan2(dy, dx))
+		else
+			reticle.Visible = false
+			lockLine.Visible = false
+		end
+		targetPanel.Visible = locked
+		if locked then
 			healthAccumulator += dt
 			if healthAccumulator >= 0.1 or lastHealth < 0 then
 				healthAccumulator = 0
@@ -3724,23 +3882,23 @@ do
 		if renderFailed then return end
 		local ok, err = pcall(updateAim, dt)
 		if ok then return end
-		-- Contain a bad executor/API return value: one useful warning, never
-		-- a new RenderStepped error for every subsequent frame.
 		renderFailed = true
 		Aim.Enabled, Aim.InputDown = false, false
 		aimSwitch.Set(false)
 		clearTarget()
 		fovRoot.Visible = false
 		persist()
-		warn("[Psychedelic Aim] disabled after render error: " .. tostring(err))
+		warn("[Psychedelic Aim MOUSE-1] disabled after render error: " .. tostring(err))
 		notify("Aim stopped after an error · enable it to retry")
 	end)
+	print("[Psychedelic Aim MOUSE-1] ready · Hold + Mouse + Instant")
 	table.insert(cleanups, function()
 		aimAlive = false
 		Aim.Enabled, Aim.InputDown = false, false
 		Aim.HandleInput = nil
-		RunService:UnbindToRenderStep(renderName)
+		RunService:UnbindFromRenderStep(renderName)
 		fovRoot.Visible = false
+		clearTarget()
 		targetPanel.Visible = false
 		if savePending then saveSettings() end
 	end)
