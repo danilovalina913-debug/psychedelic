@@ -3579,92 +3579,97 @@ do
 	-- FOV ring (xvii.com look): gradient stroke + rotating 36-tick ring,
 	-- engage shrink + ping wave, breathing, color lerp to lock color,
 	-- lock reticle with spinning segmented border + center-to-target line.
+	-- Built inside an inner do-block so its ~25 locals go out of scope and
+	-- don't count toward the chunk's 200-local limit (kept in table Fov).
 	----------------------------------------------------------------
-	local LOCK_COLOR = Color3.fromRGB(255, 140, 160)
-	local fovRoot = new("Frame", {
-		Name = "AimFov", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 0),
-		BackgroundTransparency = 1, Visible = false, Parent = floatGui,
-	})
-	-- main FOV ring: circular fill + gradient stroke
-	local ring = new("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(0, 0), BackgroundColor3 = WHITE,
-		BackgroundTransparency = 0.96, BorderSizePixel = 0, Visible = false, Parent = fovRoot,
-	}, { pill() })
-	local ringStroke = stroke(ring, 0.1, 1.4, WHITE)
-	local ringGrad = new("UIGradient", {
-		Transparency = seq({ 0, 0 }, { 0.35, 0.75 }, { 0.65, 0.75 }, { 1, 0 }),
-		Parent = ringStroke,
-	})
-	-- outer tick ring: 36 ticks, every 3rd is long (2x9), rest short (2x5)
-	local TICKS = 36
-	local tickHolder = new("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, Visible = false, Parent = fovRoot,
-	})
-	local ticks = {}
-	for i = 1, TICKS do
-		local long = i % 3 == 1
-		ticks[i] = new("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(2, long and 9 or 5),
-			BackgroundColor3 = WHITE, BackgroundTransparency = long and 0.2 or 0.55,
-			BorderSizePixel = 0, Parent = tickHolder,
+	local Fov = {}
+	do
+		Fov.LOCK_COLOR = Color3.fromRGB(255, 140, 160)
+		Fov.fovRoot = new("Frame", {
+			Name = "AimFov", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 0),
+			BackgroundTransparency = 1, Visible = false, Parent = floatGui,
 		})
-	end
-	local function layoutTicks(r)
-		for i, tk in ipairs(ticks) do
-			local a = (i - 1) / TICKS * math.pi * 2
-			tk.Position = UDim2.fromOffset(math.cos(a) * (r + 11), math.sin(a) * (r + 11))
-			tk.Rotation = math.deg(a) + 90
-		end
-	end
-	-- lock reticle: 28x28 ring + 4x4 center dot, segmented spinning stroke
-	local reticle = new("Frame", {
-		Name = "AimLockReticle", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(28, 28),
-		BackgroundTransparency = 1, Visible = false, ZIndex = 6, Parent = floatGui,
-	}, { pill() })
-	local rScale = new("UIScale", { Scale = 0, Parent = reticle })
-	new("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(4, 4), BackgroundColor3 = LOCK_COLOR, BorderSizePixel = 0,
-		ZIndex = 7, Parent = reticle,
-	}, { pill() })
-	local retStroke = stroke(reticle, 0.05, 1.8, LOCK_COLOR)
-	local retGrad = new("UIGradient", {
-		Transparency = seq({ 0, 0 }, { 0.24, 0 }, { 0.25, 1 }, { 0.49, 1 }, { 0.5, 0 }, { 0.74, 0 }, { 0.75, 1 }, { 1, 1 }),
-		Parent = retStroke,
-	})
-	-- target line from FOV center to reticle
-	local line = new("Frame", {
-		Name = "AimLockLine", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 1.5),
-		BackgroundColor3 = LOCK_COLOR, BackgroundTransparency = 0.45, BorderSizePixel = 0,
-		Visible = false, ZIndex = 5, Parent = floatGui,
-	})
-	new("UIGradient", {
-		Transparency = seq({ 0, 1 }, { 0.5, 0.2 }, { 1, 0 }),
-		Parent = line,
-	})
-	-- animated state values (tweened)
-	local fovVis = new("NumberValue", { Value = 0 })
-	local engage = new("NumberValue", { Value = 0 })
-	local lockV  = new("NumberValue", { Value = 0 })
-	-- engage ping wave: expanding stroke ring, cleaned up after 0.8s
-	local function ping(R, center, col)
-		local pr = new("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(center.X, center.Y),
-			Size = UDim2.fromOffset(R * 2, R * 2), BackgroundTransparency = 1, BorderSizePixel = 0,
-			ZIndex = 4, Parent = floatGui,
+		-- main FOV ring: circular fill + gradient stroke
+		Fov.ring = new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(0, 0), BackgroundColor3 = WHITE,
+			BackgroundTransparency = 0.96, BorderSizePixel = 0, Visible = false, Parent = Fov.fovRoot,
 		}, { pill() })
-		local pst = stroke(pr, 0.15, 2.2, col)
-		tween(pr, 0.65, { Size = UDim2.fromOffset(R * 2.45, R * 2.45) }, Enum.EasingStyle.Quint)
-		tween(pst, 0.65, { Transparency = 1 }, Enum.EasingStyle.Quint)
-		Debris:AddItem(pr, 0.8)
+		Fov.ringStroke = stroke(Fov.ring, 0.1, 1.4, WHITE)
+		Fov.ringGrad = new("UIGradient", {
+			Transparency = seq({ 0, 0 }, { 0.35, 0.75 }, { 0.65, 0.75 }, { 1, 0 }),
+			Parent = Fov.ringStroke,
+		})
+		-- outer tick ring: 36 ticks, every 3rd is long (2x9), rest short (2x5)
+		Fov.TICKS = 36
+		Fov.tickHolder = new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, Visible = false, Parent = Fov.fovRoot,
+		})
+		Fov.ticks = {}
+		for i = 1, Fov.TICKS do
+			local long = i % 3 == 1
+			Fov.ticks[i] = new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(2, long and 9 or 5),
+				BackgroundColor3 = WHITE, BackgroundTransparency = long and 0.2 or 0.55,
+				BorderSizePixel = 0, Parent = Fov.tickHolder,
+			})
+		end
+		Fov.layoutTicks = function(r)
+			for i, tk in ipairs(Fov.ticks) do
+				local a = (i - 1) / Fov.TICKS * math.pi * 2
+				tk.Position = UDim2.fromOffset(math.cos(a) * (r + 11), math.sin(a) * (r + 11))
+				tk.Rotation = math.deg(a) + 90
+			end
+		end
+		-- lock reticle: 28x28 ring + 4x4 center dot, segmented spinning stroke
+		Fov.reticle = new("Frame", {
+			Name = "AimLockReticle", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(28, 28),
+			BackgroundTransparency = 1, Visible = false, ZIndex = 6, Parent = floatGui,
+		}, { pill() })
+		Fov.rScale = new("UIScale", { Scale = 0, Parent = Fov.reticle })
+		new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(4, 4), BackgroundColor3 = Fov.LOCK_COLOR, BorderSizePixel = 0,
+			ZIndex = 7, Parent = Fov.reticle,
+		}, { pill() })
+		Fov.retStroke = stroke(Fov.reticle, 0.05, 1.8, Fov.LOCK_COLOR)
+		Fov.retGrad = new("UIGradient", {
+			Transparency = seq({ 0, 0 }, { 0.24, 0 }, { 0.25, 1 }, { 0.49, 1 }, { 0.5, 0 }, { 0.74, 0 }, { 0.75, 1 }, { 1, 1 }),
+			Parent = Fov.retStroke,
+		})
+		-- target line from FOV center to reticle
+		Fov.line = new("Frame", {
+			Name = "AimLockLine", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 1.5),
+			BackgroundColor3 = Fov.LOCK_COLOR, BackgroundTransparency = 0.45, BorderSizePixel = 0,
+			Visible = false, ZIndex = 5, Parent = floatGui,
+		})
+		new("UIGradient", {
+			Transparency = seq({ 0, 1 }, { 0.5, 0.2 }, { 1, 0 }),
+			Parent = Fov.line,
+		})
+		-- animated state values (tweened)
+		Fov.fovVis = new("NumberValue", { Value = 0 })
+		Fov.engage = new("NumberValue", { Value = 0 })
+		Fov.lockV  = new("NumberValue", { Value = 0 })
+		-- engage ping wave: expanding stroke ring, cleaned up after 0.8s
+		Fov.ping = function(R, center, col)
+			local pr = new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(center.X, center.Y),
+				Size = UDim2.fromOffset(R * 2, R * 2), BackgroundTransparency = 1, BorderSizePixel = 0,
+				ZIndex = 4, Parent = floatGui,
+			}, { pill() })
+			local pst = stroke(pr, 0.15, 2.2, col)
+			tween(pr, 0.65, { Size = UDim2.fromOffset(R * 2.45, R * 2.45) }, Enum.EasingStyle.Quint)
+			tween(pst, 0.65, { Transparency = 1 }, Enum.EasingStyle.Quint)
+			Debris:AddItem(pr, 0.8)
+		end
+		-- FOV runtime state
+		Fov.curR, Fov.lastTickR = Aim.FOV, -1
+		Fov.ringShown, Fov.reticleShown = false, false
+		Fov.reticlePos = Vector2.new(0, 0)
+		Fov.lastActive, Fov.lastLocked, Fov.lastTargetP = false, false, nil
 	end
-	-- FOV runtime state
-	local curR, lastTickR = Aim.FOV, -1
-	local ringShown, reticleShown = false, false
-	local reticlePos = Vector2.new(0, 0)
-	local lastActive, lastLocked, lastTargetP = false, false, nil
 	----------------------------------------------------------------
 	-- Bottom floating target card (redesigned): lock strip, avatar,
 	-- identity, LOCKED pill, target part + distance, animated health bar.
@@ -3843,26 +3848,26 @@ do
 		local time = os.clock()
 		-- disabled: gracefully fade the FOV / reticle out
 		if not Aim.Enabled then
-			if ringShown then
-				ringShown = false
-				tween(fovVis, 0.35, { Value = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+			if Fov.ringShown then
+				Fov.ringShown = false
+				tween(Fov.fovVis, 0.35, { Value = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 				task.delay(0.4, function()
-					if not ringShown then ring.Visible = false; tickHolder.Visible = false; fovRoot.Visible = false end
+					if not Fov.ringShown then Fov.ring.Visible = false; Fov.tickHolder.Visible = false; Fov.fovRoot.Visible = false end
 				end)
 			end
-			if reticleShown then
-				reticleShown = false
-				tween(rScale, 0.25, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-				line.Visible = false
-				task.delay(0.27, function() if not reticleShown then reticle.Visible = false end end)
+			if Fov.reticleShown then
+				Fov.reticleShown = false
+				tween(Fov.rScale, 0.25, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+				Fov.line.Visible = false
+				task.delay(0.27, function() if not Fov.reticleShown then Fov.reticle.Visible = false end end)
 			end
-			if lastLocked then
-				lastLocked = false
-				tween(lockV, 0.45, { Value = 0 }, Enum.EasingStyle.Quint)
+			if Fov.lastLocked then
+				Fov.lastLocked = false
+				tween(Fov.lockV, 0.45, { Value = 0 }, Enum.EasingStyle.Quint)
 			end
-			if lastActive then
-				lastActive = false
-				tween(engage, 0.5, { Value = 0 }, Enum.EasingStyle.Quint)
+			if Fov.lastActive then
+				Fov.lastActive = false
+				tween(Fov.engage, 0.5, { Value = 0 }, Enum.EasingStyle.Quint)
 			end
 			if targetPlayer or targetPanel.Visible then clearTarget() end
 			return
@@ -3873,23 +3878,23 @@ do
 			return
 		end
 		local center = getCenter(camera)
-		fovRoot.Position = UDim2.fromOffset(center.X, center.Y)
+		Fov.fovRoot.Position = UDim2.fromOffset(center.X, center.Y)
 		-- FOV appear (always visible while enabled)
-		if not ringShown then
-			ringShown = true
-			fovRoot.Visible = true
-			ring.Visible = true
-			tween(fovVis, 0.9, { Value = 1 }, Enum.EasingStyle.Back)
+		if not Fov.ringShown then
+			Fov.ringShown = true
+			Fov.fovRoot.Visible = true
+			Fov.ring.Visible = true
+			tween(Fov.fovVis, 0.9, { Value = 1 }, Enum.EasingStyle.Back)
 		end
 		-- active = held bind OR auto-aim (no keybind needed, for mobile/video)
 		local down = UIS:IsMouseButtonPressed(Aim.Bind)
 		local active = not holder.Visible and not capturing and (down or Aim.AutoAim)
 		Aim.InputDown = active
-		if active ~= lastActive then
-			lastActive = active
-			tween(engage, active and 0.35 or 0.5, { Value = active and 1 or 0 },
+		if active ~= Fov.lastActive then
+			Fov.lastActive = active
+			tween(Fov.engage, active and 0.35 or 0.5, { Value = active and 1 or 0 },
 				active and Enum.EasingStyle.Back or Enum.EasingStyle.Quint)
-			if active and ringShown then ping(curR * fovVis.Value, center, ringStroke.Color) end
+			if active and Fov.ringShown then Fov.ping(Fov.curR * Fov.fovVis.Value, center, Fov.ringStroke.Color) end
 			if not active and targetPlayer then clearTarget() end
 		end
 		if active and not moveMouse then
@@ -3924,57 +3929,57 @@ do
 		end
 		-- lock state -> color lerp
 		local locked = targetPlayer ~= nil and targetPart ~= nil
-		if locked ~= lastLocked then
-			lastLocked = locked
-			tween(lockV, 0.45, { Value = locked and 1 or 0 }, Enum.EasingStyle.Quint)
+		if locked ~= Fov.lastLocked then
+			Fov.lastLocked = locked
+			tween(Fov.lockV, 0.45, { Value = locked and 1 or 0 }, Enum.EasingStyle.Quint)
 		end
-		if locked and targetPlayer ~= lastTargetP then
-			lastTargetP = targetPlayer
-			rScale.Scale = 1.9
-			tween(rScale, 0.55, { Scale = 1 }, Enum.EasingStyle.Back)
-		elseif not locked and lastTargetP ~= nil then
-			lastTargetP = nil
+		if locked and targetPlayer ~= Fov.lastTargetP then
+			Fov.lastTargetP = targetPlayer
+			Fov.rScale.Scale = 1.9
+			tween(Fov.rScale, 0.55, { Scale = 1 }, Enum.EasingStyle.Back)
+		elseif not locked and Fov.lastTargetP ~= nil then
+			Fov.lastTargetP = nil
 		end
 		-- FOV ring draw (xvii.com)
-		curR = curR + (Aim.FOV - curR) * (1 - math.exp(-dt * 14))
-		local lk = lockV.Value
-		local R = curR * fovVis.Value * (1 - engage.Value * 0.035) * (1 + math.sin(time * 2.2) * 0.006)
-		local col = ACCENT:Lerp(LOCK_COLOR, lk)
-		ring.Size = UDim2.fromOffset(R * 2, R * 2)
-		ring.BackgroundColor3 = col
-		ring.BackgroundTransparency = 0.965 - lk * 0.035
-		ringStroke.Color = col
-		ringStroke.Thickness = 1.4 + lk * 1.1
-		ringGrad.Rotation = time * (100 + lk * 160)
-		local showTicks = ringShown
-		tickHolder.Visible = showTicks
+		Fov.curR = Fov.curR + (Aim.FOV - Fov.curR) * (1 - math.exp(-dt * 14))
+		local lk = Fov.lockV.Value
+		local R = Fov.curR * Fov.fovVis.Value * (1 - Fov.engage.Value * 0.035) * (1 + math.sin(time * 2.2) * 0.006)
+		local col = ACCENT:Lerp(Fov.LOCK_COLOR, lk)
+		Fov.ring.Size = UDim2.fromOffset(R * 2, R * 2)
+		Fov.ring.BackgroundColor3 = col
+		Fov.ring.BackgroundTransparency = 0.965 - lk * 0.035
+		Fov.ringStroke.Color = col
+		Fov.ringStroke.Thickness = 1.4 + lk * 1.1
+		Fov.ringGrad.Rotation = time * (100 + lk * 160)
+		local showTicks = Fov.ringShown
+		Fov.tickHolder.Visible = showTicks
 		if showTicks then
-			tickHolder.Rotation = time * (10 + lk * 70)
-			if math.abs(R - lastTickR) > 0.25 then layoutTicks(R); lastTickR = R end
-			for _, tk in ipairs(ticks) do tk.BackgroundColor3 = col end
+			Fov.tickHolder.Rotation = time * (10 + lk * 70)
+			if math.abs(R - Fov.lastTickR) > 0.25 then Fov.layoutTicks(R); Fov.lastTickR = R end
+			for _, tk in ipairs(Fov.ticks) do tk.BackgroundColor3 = col end
 		end
 		-- lock reticle + center-to-target line
 		if locked then
 			local point = camera:WorldToViewportPoint(targetPart.Position)
 			local vec = Vector2.new(point.X, point.Y)
-			if not reticleShown then
-				reticleShown = true
-				reticle.Visible = true
-				line.Visible = true
-				reticlePos = vec
+			if not Fov.reticleShown then
+				Fov.reticleShown = true
+				Fov.reticle.Visible = true
+				Fov.line.Visible = true
+				Fov.reticlePos = vec
 			end
-			reticlePos = reticlePos:Lerp(vec, 1 - math.exp(-dt * 28))
-			reticle.Position = UDim2.fromOffset(reticlePos.X, reticlePos.Y)
-			local d = reticlePos - center
-			line.Position = UDim2.fromOffset(center.X + d.X / 2, center.Y + d.Y / 2)
-			line.Size = UDim2.fromOffset(d.Magnitude, 1.5)
-			line.Rotation = math.deg(math.atan2(d.Y, d.X))
-			retGrad.Rotation = time * 220
-		elseif reticleShown then
-			reticleShown = false
-			tween(rScale, 0.25, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-			line.Visible = false
-			task.delay(0.27, function() if not reticleShown then reticle.Visible = false end end)
+			Fov.reticlePos = Fov.reticlePos:Lerp(vec, 1 - math.exp(-dt * 28))
+			Fov.reticle.Position = UDim2.fromOffset(Fov.reticlePos.X, Fov.reticlePos.Y)
+			local d = Fov.reticlePos - center
+			Fov.line.Position = UDim2.fromOffset(center.X + d.X / 2, center.Y + d.Y / 2)
+			Fov.line.Size = UDim2.fromOffset(d.Magnitude, 1.5)
+			Fov.line.Rotation = math.deg(math.atan2(d.Y, d.X))
+			Fov.retGrad.Rotation = time * 220
+		elseif Fov.reticleShown then
+			Fov.reticleShown = false
+			tween(Fov.rScale, 0.25, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+			Fov.line.Visible = false
+			task.delay(0.27, function() if not Fov.reticleShown then Fov.reticle.Visible = false end end)
 		end
 		-- target info panel + health
 		targetPanel.Visible = locked
@@ -4006,14 +4011,14 @@ do
 		Aim.Enabled, Aim.InputDown = false, false
 		aimSwitch.Set(false)
 		clearTarget()
-		ringShown, reticleShown = false, false
-		ring.Visible = false
-		tickHolder.Visible = false
-		reticle.Visible = false
-		line.Visible = false
-		fovRoot.Visible = false
-		fovVis.Value, engage.Value, lockV.Value = 0, 0, 0
-		rScale.Scale = 0
+		Fov.ringShown, Fov.reticleShown = false, false
+		Fov.ring.Visible = false
+		Fov.tickHolder.Visible = false
+		Fov.reticle.Visible = false
+		Fov.line.Visible = false
+		Fov.fovRoot.Visible = false
+		Fov.fovVis.Value, Fov.engage.Value, Fov.lockV.Value = 0, 0, 0
+		Fov.rScale.Scale = 0
 		persist()
 		warn("[Psychedelic Aim MOUSE-1] disabled after render error: " .. tostring(err))
 		notify("Aim stopped after an error · enable it to retry")
@@ -4024,12 +4029,12 @@ do
 		Aim.Enabled, Aim.InputDown = false, false
 		Aim.HandleInput = nil
 		RunService:UnbindFromRenderStep(renderName)
-		ringShown, reticleShown = false, false
-		ring.Visible = false
-		tickHolder.Visible = false
-		reticle.Visible = false
-		line.Visible = false
-		fovRoot.Visible = false
+		Fov.ringShown, Fov.reticleShown = false, false
+		Fov.ring.Visible = false
+		Fov.tickHolder.Visible = false
+		Fov.reticle.Visible = false
+		Fov.line.Visible = false
+		Fov.fovRoot.Visible = false
 		clearTarget()
 		targetPanel.Visible = false
 		if savePending then saveSettings() end
