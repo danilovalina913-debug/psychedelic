@@ -3313,6 +3313,7 @@ do
 	Aim.ShowTarget = stored.showTarget ~= false
 	Aim.Bind = savedBind or Enum.UserInputType.MouseButton2
 	local aimAlive = true
+	local renderFailed = false
 	local savePending = false
 	local function persist()
 		stored.enabled = Aim.Enabled
@@ -3399,6 +3400,7 @@ do
 	})
 	local aimSwitch
 	aimSwitch = makeSwitch(mainCard, UDim2.new(1, -14, 0, 15), Vector2.new(1, 0), false, function(v)
+		if v then renderFailed = false end
 		Aim.Enabled = v
 		Aim.InputDown = false
 		aimSwitch.Set(v)
@@ -3639,8 +3641,8 @@ do
 				local humanoid = char and char:FindFirstChildOfClass("Humanoid")
 				local part = char and char:FindFirstChild("Head")
 				if humanoid and humanoid.Health > 0 and part and part:IsA("BasePart") then
-					local point, depth = camera:WorldToScreenPoint(part.Position)
-					if depth > 0 then
+					local point, onScreen = camera:WorldToScreenPoint(part.Position)
+					if onScreen then
 						local distance = (point - mouse).Magnitude
 						if distance < bestDistance then
 							local visible = true
@@ -3660,7 +3662,7 @@ do
 		return bestPlayer, bestChar, bestHumanoid, bestPart
 	end
 	local renderName = "Psychedelic_Aim_Render"
-	RunService:BindToRenderStep(renderName, Enum.RenderPriority.Camera.Value + 1, function(dt)
+	local function updateAim(dt)
 		if not Aim.Enabled then
 			if fovRoot.Visible then fovRoot.Visible = false end
 			if targetPlayer then clearTarget() end
@@ -3716,6 +3718,21 @@ do
 				end
 			end
 		end
+	end
+	RunService:BindToRenderStep(renderName, Enum.RenderPriority.Camera.Value + 1, function(dt)
+		if renderFailed then return end
+		local ok, err = pcall(updateAim, dt)
+		if ok then return end
+		-- Contain a bad executor/API return value: one useful warning, never
+		-- a new RenderStepped error for every subsequent frame.
+		renderFailed = true
+		Aim.Enabled, Aim.InputDown = false, false
+		aimSwitch.Set(false)
+		clearTarget()
+		fovRoot.Visible = false
+		persist()
+		warn("[Psychedelic Aim] disabled after render error: " .. tostring(err))
+		notify("Aim stopped after an error · enable it to retry")
 	end)
 	table.insert(cleanups, function()
 		aimAlive = false
