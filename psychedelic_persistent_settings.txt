@@ -22654,7 +22654,6 @@ end
 Adapter.ApplyStored()
 table.insert(cleanups, function() ImportedVisuals.Unload() end)
 end
-InitializeImportedVisuals()
 
 --------------------------------------------------------------------
 -- FLOATING BUTTONS
@@ -25928,6 +25927,16 @@ env.psychedelic_ui = {
 --------------------------------------------------------------------
 applyScale()
 task.defer(function()
+	-- The imported pages depend on the ESP UI and avatar preview created above.
+	-- Initialize them only after the complete Psychedelic host is ready, and never
+	-- leave the loader up if an optional visual module fails to initialize.
+	local initialized, initError = xpcall(InitializeImportedVisuals, debug.traceback)
+	if not initialized then
+		warn("[Psychedelic] visual initialization failed:\n" .. tostring(initError))
+		local active = getgenv and getgenv().__VisualsBootstrap
+		if active and type(active.Stop) == "function" then pcall(active.Stop) end
+		notify("Visual modules failed to initialize; base menu is still available")
+	end
 	while not loadDone and gui.Parent do
 		task.wait(0.05)
 	end
