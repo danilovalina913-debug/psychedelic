@@ -3878,6 +3878,12 @@ do
 			return
 		end
 		local center = getCenter(camera)
+		-- auto-aim centers the FOV/search on the screen (where the camera
+		-- looks) instead of the cursor, so it locks targets reliably on mobile.
+		if Aim.AutoAim then
+			local vp = camera.ViewportSize
+			center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+		end
 		Fov.fovRoot.Position = UDim2.fromOffset(center.X, center.Y)
 		-- FOV appear (always visible while enabled)
 		if not Fov.ringShown then
@@ -3897,14 +3903,7 @@ do
 			if active and Fov.ringShown then Fov.ping(Fov.curR * Fov.fovVis.Value, center, Fov.ringStroke.Color) end
 			if not active and targetPlayer then clearTarget() end
 		end
-		if active and not moveMouse then
-			if not mouseSupportWarned then
-				mouseSupportWarned = true
-				warn("[Psychedelic Aim] mousemoverel is required for Mouse method")
-				notify("Aim: this executor does not support mousemoverel")
-			end
-			if targetPlayer then clearTarget() end
-		elseif active then
+		if active then
 			-- Sticky is automatic: never switch to a closer target while the
 			-- current one remains valid during this physical button hold.
 			if not stillValid(camera, center) then
@@ -3915,13 +3914,28 @@ do
 				local position = targetPart.Position
 				local prediction = Aim.Prediction / 1000
 				if prediction > 0 then position += targetPart.AssemblyLinearVelocity * prediction end
-				local point, onScreen = camera:WorldToViewportPoint(position)
-				if onScreen then
-					-- Aim Speed: 100% = instant snap, lower = eased approach
-					-- (higher % locks/tracks the target faster).
-					local speed = (Aim.Speed or 100) / 100
-					local a = (speed >= 0.999) and 1 or (1 - math.exp(-dt * (3 + 70 * speed)))
-					moveMouse((point.X - center.X) * a, (point.Y - center.Y) * a)
+				-- Aim Speed: 100% = instant snap, lower = eased approach
+				-- (higher % locks/tracks the target faster).
+				local speed = (Aim.Speed or 100) / 100
+				local a = (speed >= 0.999) and 1 or (1 - math.exp(-dt * (3 + 70 * speed)))
+				-- Auto-aim rotates the camera directly (CFrame) so it works on
+				-- mobile / without a held keybind; plain bind-hold keeps the
+				-- Mouse (mousemoverel) method that already worked.
+				if Aim.AutoAim or Aim.Method == "Camera" then
+					local camPos = camera.CFrame.Position
+					if (position - camPos).Magnitude > 0.1 then
+						camera.CFrame = camera.CFrame:Lerp(CFrame.lookAt(camPos, position), a)
+					end
+				elseif moveMouse then
+					local point, onScreen = camera:WorldToViewportPoint(position)
+					if onScreen then
+						moveMouse((point.X - center.X) * a, (point.Y - center.Y) * a)
+					end
+				elseif not mouseSupportWarned then
+					mouseSupportWarned = true
+					warn("[Psychedelic Aim] mousemoverel is required for Mouse method")
+					notify("Aim: this executor does not support mousemoverel")
+					if targetPlayer then clearTarget() end
 				end
 			end
 		elseif targetPlayer then
