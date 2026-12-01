@@ -16,7 +16,11 @@
 	  * Accessories / Tools / weapons are ignored by the boxes (but hidden by Hide Skin)
 	  * Players + NPCs (any Model with a Humanoid), local player excluded
 	  * Dead are removed automatically, new / respawned are attached instantly
-	  * Checked every ~1 ms (RenderStepped + Heartbeat + Stepped), error-proof loop
+	  * Event-driven discovery, cached parts, one 30 Hz maintenance pass; no target limit
+	- Aim tab: hold Left/Right/Middle Mouse, smooth head aim, animated segmented FOV,
+	  target avatar/name/HP panel; settings persist independently from Camera FOV
+	- Self Chams: classic/layered clothing is hidden locally and restored on off
+	- Misc Camera FOV: smooth 30-120 degree view, original game FOV restored on off
 	- Sliders: only ONE slider / palette can be dragged at a time (global lock),
 	  animated rolling numbers + scrub "tick" sound with pitch following the value
 ]]
@@ -208,6 +212,7 @@ local Chams = {                                       -- ESP (all state lives in
 	SetEnabled = nil,  -- filled by the engine block
 	SetHideSkin = nil, -- filled by the engine block
 }
+local Aim = { Page = nil, HandleInput = nil }          -- Aim UI + hold-to-aim input bridge
 --------------------------------------------------------------------
 -- Fader: smooth transparency of a whole GUI tree without CanvasGroup
 --------------------------------------------------------------------
@@ -321,7 +326,7 @@ local blurOn = true
 -- Sizes / Holder (FIXED IN THE CENTER)
 --------------------------------------------------------------------
 local W_RAIL, RAIL_GAP = 76, 12
-local RAIL_H = 430 -- taller rail: 4 tabs (Home / Features / Visuals / ESP)
+local RAIL_H = 448 -- 5 tabs: Home / Features / Visuals / ESP / Aim
 local W_MAIN, W_SIDE, H, GAP = 560, 250, 460, 20
 local MAIN_X = W_RAIL + RAIL_GAP
 local TOTAL_W = MAIN_X + W_MAIN + GAP + W_SIDE
@@ -714,7 +719,7 @@ end
 -- TAB RAIL
 --------------------------------------------------------------------
 local avatar
-local tabHome, tabFeat, tabVis, tabEsp
+local tabHome, tabFeat, tabVis, tabEsp, tabAim
 local TAB_ACTIVE_BG = 0.6 + 0.78 * 0.4
 local TAB_IDLE_BG = 0.97
 do
@@ -747,43 +752,70 @@ do
 		Parent = rail,
 	}, { pill() })
 	stroke(avatar, 0.4, 1.5)
-	local TAB_SIZE = 60
+	local TAB_SIZE = 56
 	local TAB_ICON = 42
-	local function makeTab(y, icon)
+	local function makeTab(y, icon, vectorAim)
 		local p = glassPanel(rail, UDim2.fromOffset((W_RAIL - TAB_SIZE) / 2, y), UDim2.fromOffset(TAB_SIZE, TAB_SIZE), 18, 0.78)
-		local img = new("ImageLabel", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(TAB_ICON, TAB_ICON),
-			BackgroundTransparency = 1,
-			Image = icon,
-			ImageColor3 = SUB,
-			ScaleType = Enum.ScaleType.Fit,
-			Parent = p,
-		})
+		local img, setIconColor
+		if vectorAim then
+			-- Original vector crosshair: no external image and no missing asset id.
+			img = new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(TAB_ICON, TAB_ICON),
+				BackgroundTransparency = 1,
+				Parent = p,
+			})
+			local ring = new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(23, 23), BackgroundTransparency = 1, Parent = img,
+			}, { pill() })
+			local ringStroke = stroke(ring, 0, 2, SUB)
+			local dot = new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(4, 4), BackgroundColor3 = SUB, BorderSizePixel = 0, Parent = img,
+			}, { pill() })
+			local marks = { dot }
+			for _, d in ipairs({
+				{ UDim2.new(0.5, 0, 0, 1), UDim2.fromOffset(2, 8) },
+				{ UDim2.new(0.5, 0, 1, -1), UDim2.fromOffset(2, 8) },
+				{ UDim2.new(0, 1, 0.5, 0), UDim2.fromOffset(8, 2) },
+				{ UDim2.new(1, -1, 0.5, 0), UDim2.fromOffset(8, 2) },
+			}) do
+				local mark = new("Frame", {
+					AnchorPoint = Vector2.new(0.5, 0.5), Position = d[1], Size = d[2],
+					BackgroundColor3 = SUB, BorderSizePixel = 0, Parent = img,
+				}, { pill() })
+				table.insert(marks, mark)
+			end
+			setIconColor = function(color)
+				tween(ringStroke, 0.3, { Color = color })
+				for _, mark in ipairs(marks) do tween(mark, 0.3, { BackgroundColor3 = color }) end
+			end
+		else
+			img = new("ImageLabel", {
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(TAB_ICON, TAB_ICON), BackgroundTransparency = 1,
+				Image = icon, ImageColor3 = SUB, ScaleType = Enum.ScaleType.Fit, Parent = p,
+			})
+		end
 		local ind = new("Frame", {
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, -6, 0.5, 0),
-			Size = UDim2.fromOffset(3, 24),
-			BackgroundColor3 = WHITE,
-			BackgroundTransparency = 1,
-			BorderSizePixel = 0,
-			Parent = p,
+			AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, -6, 0.5, 0),
+			Size = UDim2.fromOffset(3, 24), BackgroundColor3 = WHITE,
+			BackgroundTransparency = 1, BorderSizePixel = 0, Parent = p,
 		}, { pill() })
 		ind:SetAttribute("BaseBG", 1)
 		local btn = new("TextButton", {
-			Size = UDim2.fromScale(1, 1),
-			BackgroundTransparency = 1,
-			Text = "",
-			AutoButtonColor = false,
-			Parent = p,
+			Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+			Text = "", AutoButtonColor = false, Parent = p,
 		})
-		return { pill = p, btn = btn, img = img, ind = ind }
+		return { pill = p, btn = btn, img = img, ind = ind, SetIconColor = setIconColor }
 	end
-	tabHome = makeTab(82, ASSETS.TabHome)
-	tabFeat = makeTab(150, ASSETS.TabFeatures)
-	tabVis = makeTab(218, ASSETS.TabVisuals)
-	tabEsp = makeTab(286, ASSETS.TabESP)
+	tabHome = makeTab(70, ASSETS.TabHome)
+	tabFeat = makeTab(130, ASSETS.TabFeatures)
+	tabVis = makeTab(190, ASSETS.TabVisuals)
+	tabEsp = makeTab(250, ASSETS.TabESP)
+	tabAim = makeTab(310, nil, true)
 end
 --------------------------------------------------------------------
 -- Content Panel (inside Main)
@@ -2623,43 +2655,30 @@ do
 	visScroll.CanvasSize = UDim2.new(0, 0, 0, VIS_Y + CARD_H_SIMPLE + 44)
 end
 --------------------------------------------------------------------
--- ESP ENGINE  (BoxHandleAdornment, NOT Highlight)
---   * ONE box per body part, R6 + R15 (accessories / tools / weapons ignored)
---   * HEAD box is always a CUBE (size taken from the visible head incl. SpecialMesh
---     scale), so heads never come out stretched / bigger than each other
---   * Hide Skin: LocalTransparencyModifier = 1 on every part (body, accessories,
---     tools) + decals => only the boxes stay visible (players + NPCs)
---   * players + NPC (every Model with a Humanoid), local player excluded
---   * 3 layers of detection:
---       1) every pass: sweep of Players:GetPlayers() (new / respawned = attached at once)
---       2) workspace.DescendantAdded for Humanoids (NPC spawn, streaming, reparent)
---       3) chunked full workspace rescan every 4s (safety net, no hitch)
---   * dead (Health <= 0) are cleaned automatically (boxes removed, skin restored)
---   * the loop runs on RenderStepped + Heartbeat + Stepped, throttled to ~1 ms,
---     every pass is pcall-protected so it can never die
---   * parent container: CoreGui -> gethui -> Camera -> Workspace (first that works),
---     recreated automatically if the game / anticheat removes it
+-- ESP ENGINE  (event-driven BoxHandleAdornment, NOT Highlight)
+--   * every player + NPC, no distance / count limits, local player excluded
+--   * one cached box per R6/R15 body part; accessories/tools are never boxed
+--   * one 30 Hz maintenance pass instead of RenderStepped+Heartbeat+Stepped
+--   * character/part events replace per-frame GetPlayers/GetChildren calls
+--   * Hide Skin scans a model once, then maintains only cached instances
 --------------------------------------------------------------------
 do
 	local PARTS = {
-		-- shared
-		["Head"] = true,
-		-- R6
-		["Torso"] = true,
-		["Left Arm"] = true, ["Right Arm"] = true,
+		Head = true,
+		Torso = true, ["Left Arm"] = true, ["Right Arm"] = true,
 		["Left Leg"] = true, ["Right Leg"] = true,
-		-- R15
-		["UpperTorso"] = true, ["LowerTorso"] = true,
-		["LeftUpperArm"] = true, ["LeftLowerArm"] = true, ["LeftHand"] = true,
-		["RightUpperArm"] = true, ["RightLowerArm"] = true, ["RightHand"] = true,
-		["LeftUpperLeg"] = true, ["LeftLowerLeg"] = true, ["LeftFoot"] = true,
-		["RightUpperLeg"] = true, ["RightLowerLeg"] = true, ["RightFoot"] = true,
+		UpperTorso = true, LowerTorso = true,
+		LeftUpperArm = true, LeftLowerArm = true, LeftHand = true,
+		RightUpperArm = true, RightLowerArm = true, RightHand = true,
+		LeftUpperLeg = true, LeftLowerLeg = true, LeftFoot = true,
+		RightUpperLeg = true, RightLowerLeg = true, RightFoot = true,
 	}
-	local entities = {}   -- [model] = { model, hum, boxes, seen, stamp, conn, skin, skinT, dconn }
+	local entities = {}
 	local folder = nil
 	local alive = true
 	local lastRun = 0
-	local rescanNow = false
+	local lastColor, lastTransparency = nil, nil
+	local scanRunning = false
 	local function active()
 		return Chams.Enabled or Chams.HideSkin
 	end
@@ -2674,200 +2693,226 @@ do
 			function() return workspace end,
 		}
 		for _, get in ipairs(targets) do
-			local ok, p = pcall(get)
-			if ok and p then
-				local ok2 = pcall(function() f.Parent = p end)
-				if ok2 and f.Parent == p then break end
+			local ok, parent = pcall(get)
+			if ok and parent then
+				local okParent = pcall(function() f.Parent = parent end)
+				if okParent and f.Parent == parent then break end
 			end
 		end
 		folder = f
 		return f
 	end
-	local function destroyBox(b)
-		if b then pcall(function() b:Destroy() end) end
+	local function destroyBox(box)
+		if box then pcall(function() box:Destroy() end) end
 	end
 	local function clearBoxes(e)
-		for part, b in pairs(e.boxes) do
-			destroyBox(b)
+		for part, box in pairs(e.boxes) do
+			destroyBox(box)
 			e.boxes[part] = nil
 		end
-		for part in pairs(e.seen) do
-			e.seen[part] = nil
-		end
+		table.clear(e.seen)
 	end
 	----------------------------------------------------------------
-	-- Hide Skin
+	-- Hide Skin: one full scan + DescendantAdded; no repeated GetDescendants.
 	----------------------------------------------------------------
 	local function hideInst(e, d)
-		local sk = e.skin
-		if not sk then return end
+		local skin = e.skin
+		if not skin then return end
 		if d:IsA("BasePart") then
-			if sk.parts[d] == nil then
-				sk.parts[d] = d.LocalTransparencyModifier
-			end
-			if d.LocalTransparencyModifier ~= 1 then
-				d.LocalTransparencyModifier = 1
-			end
-		elseif d:IsA("Decal") then -- Decal + Texture
-			if sk.decals[d] == nil then
-				sk.decals[d] = d.Transparency
-			end
-			if d.Transparency ~= 1 then
-				d.Transparency = 1
-			end
+			if skin.parts[d] == nil then skin.parts[d] = d.LocalTransparencyModifier end
+			if d.LocalTransparencyModifier ~= 1 then d.LocalTransparencyModifier = 1 end
+		elseif d:IsA("Decal") or d:IsA("Texture") then
+			if skin.decals[d] == nil then skin.decals[d] = d.Transparency end
+			if d.Transparency ~= 1 then d.Transparency = 1 end
 		end
 	end
 	local function restoreSkin(e)
-		local sk = e.skin
-		if e.dconn then
-			pcall(function() e.dconn:Disconnect() end)
-			e.dconn = nil
+		if e.skinConn then
+			pcall(function() e.skinConn:Disconnect() end)
+			e.skinConn = nil
 		end
-		if not sk then return end
+		local skin = e.skin
+		if not skin then return end
 		e.skin = nil
-		for p, v in pairs(sk.parts) do
-			if p.Parent then
-				pcall(function() p.LocalTransparencyModifier = v end)
-			end
+		for part, value in pairs(skin.parts) do
+			if part.Parent then pcall(function() part.LocalTransparencyModifier = value end) end
 		end
-		for d, v in pairs(sk.decals) do
-			if d.Parent then
-				pcall(function() d.Transparency = v end)
-			end
+		for decal, value in pairs(skin.decals) do
+			if decal.Parent then pcall(function() decal.Transparency = value end) end
 		end
 	end
-	local function stepSkin(e)
-		local model = e.model
-		if not e.skin then
-			e.skin = { parts = {}, decals = {} }
-			e.skinT = 0
-			e.dconn = model.DescendantAdded:Connect(function(d)
-				if e.skin then pcall(hideInst, e, d) end
-			end)
+	local function startSkin(e)
+		if e.skin or not e.model.Parent then return end
+		e.skin = { parts = {}, decals = {} }
+		e.nextSkin = os.clock() + 1
+		for _, d in ipairs(e.model:GetDescendants()) do hideInst(e, d) end
+		e.skinConn = e.model.DescendantAdded:Connect(function(d)
+			if e.skin then pcall(hideInst, e, d) end
+		end)
+	end
+	local function enforceSkin(e, now)
+		if not e.skin or now < e.nextSkin then return end
+		e.nextSkin = now + 1
+		for part in pairs(e.skin.parts) do
+			if part.Parent and part.LocalTransparencyModifier ~= 1 then part.LocalTransparencyModifier = 1 end
 		end
-		local now = os.clock()
-		if now - e.skinT < 0.12 then return end
-		e.skinT = now
-		for _, d in ipairs(model:GetDescendants()) do
-			hideInst(e, d)
+		for decal in pairs(e.skin.decals) do
+			if decal.Parent and decal.Transparency ~= 1 then decal.Transparency = 1 end
 		end
 	end
-	local function untrack(model)
+	----------------------------------------------------------------
+	-- Entity lifecycle and direct-child body-part cache.
+	----------------------------------------------------------------
+	local untrack
+	local function isMe(model)
+		if model == LocalPlayer.Character then return true end
+		local ok, player = pcall(function() return Players:GetPlayerFromCharacter(model) end)
+		return ok and player == LocalPlayer
+	end
+	local function refreshParts(e)
+		table.clear(e.parts)
+		for _, part in ipairs(e.model:GetChildren()) do
+			if part:IsA("BasePart") and PARTS[part.Name] then
+				table.insert(e.parts, {
+					part = part,
+					mesh = part.Name == "Head" and part:FindFirstChildOfClass("SpecialMesh") or nil,
+				})
+			end
+		end
+		e.dirty = true
+	end
+	local function track(model, humanoid)
+		if entities[model] or not model or not model:IsA("Model") or isMe(model) then return end
+		humanoid = humanoid or model:FindFirstChildOfClass("Humanoid")
+		if not humanoid then return end
+		local e = {
+			model = model, hum = humanoid, boxes = {}, seen = {}, parts = {},
+			stamp = 0, dirty = true, dead = false, nextShape = 0, nextSkin = 0,
+			conns = {},
+		}
+		entities[model] = e
+		local function connect(signal, fn)
+			table.insert(e.conns, signal:Connect(fn))
+		end
+		connect(model.AncestryChanged, function(_, parent)
+			if not parent or not model:IsDescendantOf(workspace) then untrack(model) end
+		end)
+		connect(model.ChildAdded, function(d)
+			if d:IsA("Humanoid") then
+				e.hum, e.dead, e.dirty = d, false, true
+			elseif d:IsA("BasePart") and PARTS[d.Name] then
+				refreshParts(e)
+			end
+		end)
+		connect(model.ChildRemoved, function(d)
+			if d == e.hum then
+				e.hum = nil
+				clearBoxes(e)
+				restoreSkin(e)
+			elseif d:IsA("BasePart") and PARTS[d.Name] then
+				refreshParts(e)
+			end
+		end)
+		refreshParts(e)
+	end
+	untrack = function(model)
 		local e = entities[model]
 		if not e then return end
 		entities[model] = nil
-		pcall(restoreSkin, e)
+		restoreSkin(e)
 		clearBoxes(e)
-		if e.conn then pcall(function() e.conn:Disconnect() end) end
-	end
-	local function isMe(model)
-		if model == LocalPlayer.Character then return true end
-		local ok, plr = pcall(function() return Players:GetPlayerFromCharacter(model) end)
-		return ok and plr == LocalPlayer
-	end
-	local function track(model, hum)
-		if entities[model] then return end
-		if not model or not model:IsA("Model") or isMe(model) then return end
-		hum = hum or model:FindFirstChildOfClass("Humanoid")
-		if not hum then return end
-		local e = { model = model, hum = hum, boxes = {}, seen = {}, stamp = 0, skinT = 0 }
-		entities[model] = e
-		e.conn = model.AncestryChanged:Connect(function(_, parent)
-			if not parent or not model:IsDescendantOf(workspace) then
-				untrack(model)
-			end
-		end)
+		for _, connection in ipairs(e.conns) do pcall(function() connection:Disconnect() end) end
+		table.clear(e.conns)
 	end
 	----------------------------------------------------------------
-	-- Boxes
+	-- Boxes. Adornee follows movement natively; maintenance only repairs
+	-- structure, size, color and transparency when something changed.
 	----------------------------------------------------------------
-	-- Head => always a cube built from the VISIBLE head (part size * SpecialMesh scale),
-	-- every other part => its real size
-	local function boxSize(part)
-		local s = part.Size
-		if part.Name ~= "Head" then return s end
-		local sy, sz = s.Y, s.Z
-		local mesh = part:FindFirstChildOfClass("SpecialMesh")
-		if mesh then
-			local sc = mesh.Scale
-			sy, sz = sy * sc.Y, sz * sc.Z
+	local function boxSize(part, mesh)
+		local size = part.Size
+		if part.Name ~= "Head" then return size end
+		local sy, sz = size.Y, size.Z
+		if mesh and mesh.Parent == part then
+			sy, sz = sy * mesh.Scale.Y, sz * mesh.Scale.Z
 		end
 		local side = math.max(sy, sz)
 		return Vector3.new(side, side, side)
 	end
-	local function makeBox(part, col, tr)
-		local b = Instance.new("BoxHandleAdornment")
-		b.Name = "psy_cham"
-		b.AlwaysOnTop = true
-		b.ZIndex = 10
-		b.Adornee = part
-		b.Size = boxSize(part)
-		b.Color3 = col
-		b.Transparency = tr
-		b.Parent = folder
-		return b
+	local function makeBox(part, mesh, color, transparency)
+		local box = Instance.new("BoxHandleAdornment")
+		box.Name = "psy_cham"
+		box.AlwaysOnTop = true
+		box.ZIndex = 10
+		box.Adornee = part
+		box.Size = boxSize(part, mesh)
+		box.Color3 = color
+		box.Transparency = transparency
+		box.Parent = folder
+		return box
 	end
-	local function stepBoxes(e, col, tr)
-		local model = e.model
-		local stamp = e.stamp + 1
-		e.stamp = stamp
-		local boxes, seen = e.boxes, e.seen
-		for _, part in ipairs(model:GetChildren()) do
-			if PARTS[part.Name] and part:IsA("BasePart") then
-				seen[part] = stamp
-				local b = boxes[part]
-				if not b or b.Parent ~= folder then
-					destroyBox(b)
-					boxes[part] = makeBox(part, col, tr)
+	local function stepBoxes(e, color, transparency)
+		e.stamp += 1
+		for _, entry in ipairs(e.parts) do
+			local part, mesh = entry.part, entry.mesh
+			if part.Name == "Head" and (not mesh or mesh.Parent ~= part) then
+				mesh = part:FindFirstChildOfClass("SpecialMesh")
+				entry.mesh = mesh
+			end
+			if part.Parent == e.model then
+				e.seen[part] = e.stamp
+				local box = e.boxes[part]
+				if not box or box.Parent ~= folder then
+					destroyBox(box)
+					e.boxes[part] = makeBox(part, mesh, color, transparency)
 				else
-					if b.Adornee ~= part then b.Adornee = part end
-					local s = boxSize(part)
-					if b.Size ~= s then b.Size = s end
-					if b.Color3 ~= col then b.Color3 = col end
-					if b.Transparency ~= tr then b.Transparency = tr end
+					local size = boxSize(part, mesh)
+					if box.Adornee ~= part then box.Adornee = part end
+					if box.Size ~= size then box.Size = size end
+					if box.Color3 ~= color then box.Color3 = color end
+					if box.Transparency ~= transparency then box.Transparency = transparency end
 				end
 			end
 		end
-		-- parts that disappeared / are no longer direct children
-		for part, b in pairs(boxes) do
-			if seen[part] ~= stamp or not part.Parent then
-				destroyBox(b)
-				boxes[part] = nil
-				seen[part] = nil
+		for part, box in pairs(e.boxes) do
+			if e.seen[part] ~= e.stamp or part.Parent ~= e.model then
+				destroyBox(box)
+				e.boxes[part], e.seen[part] = nil, nil
 			end
 		end
 	end
-	-- one entity, one pass
-	local function stepEntity(e, col, tr)
+	local function stepEntity(e, color, transparency, styleChanged, now)
 		local model = e.model
-		if not model.Parent then
+		if not model.Parent or model == LocalPlayer.Character then
 			untrack(model)
 			return
 		end
-		if isMe(model) then
-			untrack(model)
+		local humanoid = e.hum
+		if not humanoid or humanoid.Parent ~= model then
+			humanoid = model:FindFirstChildOfClass("Humanoid")
+			e.hum = humanoid
+		end
+		if not humanoid or humanoid.Health <= 0 then
+			if not e.dead then
+				e.dead = true
+				clearBoxes(e)
+				restoreSkin(e)
+			end
 			return
+		elseif e.dead then
+			e.dead, e.dirty = false, true
 		end
-		local hum = e.hum
-		if not hum or hum.Parent ~= model then
-			hum = model:FindFirstChildOfClass("Humanoid")
-			e.hum = hum
-		end
-		-- dead / no humanoid => no chams, skin back to normal
-		if not hum or hum.Health <= 0 then
-			clearBoxes(e)
-			restoreSkin(e)
-			return
-		end
-		-- skin
 		if Chams.HideSkin then
-			stepSkin(e)
+			startSkin(e)
+			enforceSkin(e, now)
 		elseif e.skin then
 			restoreSkin(e)
 		end
-		-- boxes
 		if Chams.Enabled then
-			stepBoxes(e, col, tr)
+			if e.dirty or styleChanged or Chams.Rainbow or now >= e.nextShape then
+				stepBoxes(e, color, transparency)
+				e.nextShape = now + 0.5
+				e.dirty = false
+			end
 		elseif next(e.boxes) ~= nil then
 			clearBoxes(e)
 		end
@@ -2877,126 +2922,119 @@ do
 		if not folder or not folder.Parent then
 			makeFolder()
 			for _, e in pairs(entities) do
-				e.boxes = {}
-				e.seen = {}
+				clearBoxes(e)
+				e.dirty = true
 			end
 		end
-		-- (1) players sweep: new / respawned characters get attached immediately
-		for _, plr in ipairs(Players:GetPlayers()) do
-			if plr ~= LocalPlayer then
-				local ch = plr.Character
-				if ch and ch.Parent and not entities[ch] then
-					track(ch)
-				end
-			end
-		end
-		local col = Chams.Rainbow and Color3.fromHSV((os.clock() * 0.35) % 1, 1, 1) or Chams.Color
-		local tr = Chams.Transparency
-		for _, e in pairs(entities) do
-			local ok = pcall(stepEntity, e, col, tr)
-			if not ok then
-				-- never die: reset only this entity, it will rebuild on the next pass
-				pcall(clearBoxes, e)
-				pcall(restoreSkin, e)
+		local now = os.clock()
+		local color = Chams.Rainbow and Color3.fromHSV((now * 0.35) % 1, 1, 1) or Chams.Color
+		local transparency = Chams.Transparency
+		local styleChanged = color ~= lastColor or transparency ~= lastTransparency
+		lastColor, lastTransparency = color, transparency
+		for model, e in pairs(entities) do
+			local ok = pcall(stepEntity, e, color, transparency, styleChanged, now)
+			if not ok and entities[model] then
+				e.dirty = true
 			end
 		end
 	end
-	local function run()
+	bind(RunService.Heartbeat, function()
 		local now = os.clock()
-		if now - lastRun < 0.001 then return end
+		if now - lastRun < 1 / 30 then return end
 		lastRun = now
 		pcall(pass)
-	end
-	bind(RunService.RenderStepped, run)
-	bind(RunService.Heartbeat, run)
-	bind(RunService.Stepped, run)
-	-- (2) event based: Humanoid added anywhere in workspace (NPC, streaming, reparent)
-	bind(workspace.DescendantAdded, function(d)
-		if active() and d:IsA("Humanoid") then
-			local m = d.Parent
-			if m and m:IsA("Model") then
-				pcall(track, m, d)
+	end)
+	----------------------------------------------------------------
+	-- Event discovery + one chunked scan when activated. No per-frame player
+	-- sweep and no periodic full-world scan.
+	----------------------------------------------------------------
+	local function trackPlayers()
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= LocalPlayer then
+				local char = player.Character
+				if char and char.Parent and not entities[char] then track(char) end
 			end
 		end
+	end
+	local function requestScan()
+		if scanRunning then return end
+		scanRunning = true
+		task.spawn(function()
+			pcall(function()
+				if not alive or not active() then return end
+				trackPlayers()
+				local list = workspace:GetDescendants()
+				for i, d in ipairs(list) do
+					if not alive or not active() then break end
+					if d:IsA("Humanoid") then
+						local model = d.Parent
+						if model and model:IsA("Model") and not entities[model] then track(model, d) end
+					end
+					if i % 3000 == 0 then RunService.Heartbeat:Wait() end
+				end
+			end)
+			scanRunning = false
+		end)
+	end
+	bind(workspace.DescendantAdded, function(d)
+		if active() and d:IsA("Humanoid") then
+			local model = d.Parent
+			if model and model:IsA("Model") then pcall(track, model, d) end
+		end
 	end)
-	-- player events (instant attach on CharacterAdded; the sweep is the backup)
-	local function hookPlayer(plr)
-		if plr == LocalPlayer then return end
-		bind(plr.CharacterAdded, function(char)
+	local function hookPlayer(player)
+		if player == LocalPlayer then return end
+		bind(player.CharacterAdded, function(char)
 			task.spawn(function()
 				char:WaitForChild("Humanoid", 15)
 				if active() and char.Parent then pcall(track, char) end
 			end)
 		end)
+		if active() and player.Character then pcall(track, player.Character) end
 	end
-	for _, plr in ipairs(Players:GetPlayers()) do hookPlayer(plr) end
+	for _, player in ipairs(Players:GetPlayers()) do hookPlayer(player) end
 	bind(Players.PlayerAdded, hookPlayer)
-	bind(Players.PlayerRemoving, function(plr)
-		local ch = plr.Character
-		if ch then untrack(ch) end
+	bind(Players.PlayerRemoving, function(player)
+		if player.Character then untrack(player.Character) end
 	end)
-	bind(LocalPlayer.CharacterAdded, function(char)
-		untrack(char)
-	end)
-	-- (3) chunked safety-net rescan (starts immediately when Chams / Hide Skin is turned on)
-	local function scan()
-		local list = workspace:GetDescendants()
-		for i = 1, #list do
-			local d = list[i]
-			if d:IsA("Humanoid") then
-				local m = d.Parent
-				if m and m:IsA("Model") and not entities[m] then
-					pcall(track, m, d)
-				end
-			end
-			if i % 3000 == 0 then
-				RunService.Heartbeat:Wait()
-				if not alive or not active() then return end
-			end
-		end
+	bind(LocalPlayer.CharacterAdded, function(char) untrack(char) end)
+	local function stopWhenInactive()
+		if active() then return end
+		for model in pairs(entities) do untrack(model) end
+		if folder then pcall(function() folder:Destroy() end) end
+		folder = nil
+		lastColor, lastTransparency = nil, nil
 	end
-	task.spawn(function()
-		while alive do
-			if active() then
-				pcall(scan)
-			end
-			local t0 = os.clock()
-			while alive and not rescanNow and os.clock() - t0 < 4 do
-				RunService.Heartbeat:Wait()
-			end
-			rescanNow = false
-		end
-	end)
 	Chams.SetEnabled = function(v)
+		local wasActive = active()
 		Chams.Enabled = v
 		if v then
-			rescanNow = true
+			trackPlayers()
+			if not wasActive then requestScan() end
 			pcall(pass)
 		else
-			for _, e in pairs(entities) do
-				pcall(clearBoxes, e)
-			end
+			for _, e in pairs(entities) do clearBoxes(e) end
+			stopWhenInactive()
 		end
 	end
 	Chams.SetHideSkin = function(v)
+		local wasActive = active()
 		Chams.HideSkin = v
 		if v then
-			rescanNow = true
+			trackPlayers()
+			if not wasActive then requestScan() end
 			pcall(pass)
 		else
-			for _, e in pairs(entities) do
-				pcall(restoreSkin, e)
-			end
+			for _, e in pairs(entities) do restoreSkin(e) end
+			stopWhenInactive()
 		end
 	end
 	table.insert(cleanups, function()
 		alive = false
-		Chams.Enabled = false
-		Chams.HideSkin = false
-		for model in pairs(entities) do
-			pcall(untrack, model)
-		end
+		Chams.Enabled, Chams.HideSkin = false, false
+		for model in pairs(entities) do pcall(untrack, model) end
 		if folder then pcall(function() folder:Destroy() end) end
+		folder = nil
 	end)
 end
 --------------------------------------------------------------------
@@ -3244,6 +3282,452 @@ do
 	setSub("Chams")
 end
 --------------------------------------------------------------------
+-- AIM: hold mouse bind, smooth camera, animated segmented FOV, target HUD
+--------------------------------------------------------------------
+do
+	local MOUSE_NAMES = {
+		[Enum.UserInputType.MouseButton1] = "Left Mouse",
+		[Enum.UserInputType.MouseButton2] = "Right Mouse",
+		[Enum.UserInputType.MouseButton3] = "Middle Mouse",
+	}
+	local stored = type(savedSettings.extras.aim) == "table" and savedSettings.extras.aim or {}
+	savedSettings.extras.aim = stored
+	local function savedNumber(value, fallback, minValue, maxValue)
+		value = tonumber(value)
+		if not value then return fallback end
+		return math.clamp(value, minValue, maxValue)
+	end
+	local savedBind = MOUSE_NAMES[stored.bind] and stored.bind or nil
+	-- Older/table-only saves may contain the enum name as a string.
+	if type(stored.bind) == "string" then
+		for inputType, name in pairs(MOUSE_NAMES) do
+			if inputType.Name == stored.bind then savedBind = inputType end
+		end
+	end
+	Aim.Enabled = false
+	Aim.InputDown = false
+	Aim.Smooth = savedNumber(stored.smooth, 12, 1, 30)
+	Aim.FOV = savedNumber(stored.fov, 120, 40, 300)
+	Aim.ShowFOV = stored.showFov ~= false
+	Aim.VisibleOnly = stored.visibleOnly ~= false
+	Aim.ShowTarget = stored.showTarget ~= false
+	Aim.Bind = savedBind or Enum.UserInputType.MouseButton2
+	local aimAlive = true
+	local savePending = false
+	local function persist()
+		stored.enabled = Aim.Enabled
+		stored.smooth, stored.fov = Aim.Smooth, Aim.FOV
+		stored.showFov, stored.visibleOnly, stored.showTarget = Aim.ShowFOV, Aim.VisibleOnly, Aim.ShowTarget
+		stored.bind = Aim.Bind.Name
+		if savePending then return end
+		savePending = true
+		task.delay(0.25, function()
+			savePending = false
+			if aimAlive then saveSettings() end
+		end)
+	end
+	----------------------------------------------------------------
+	-- Page and controls use the existing Psychedelic components.
+	----------------------------------------------------------------
+	local page = new("Frame", {
+		Name = "AimPage", Position = UDim2.fromOffset(0, 54),
+		Size = UDim2.new(1, 0, 1, -58), BackgroundTransparency = 1,
+		Visible = false, Parent = content,
+	})
+	Aim.Page = page
+	local scroll = new("ScrollingFrame", {
+		Name = "AimScroll", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+		BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = WHITE,
+		CanvasSize = UDim2.new(0, 0, 0, 526), Parent = page,
+	})
+	local function makeCard(y, height, title, description)
+		local panel = glassPanel(scroll, UDim2.fromOffset(14, y), UDim2.new(1, -28, 0, height), 14, 0.88)
+		textLabel({
+			Text = title, Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = WHITE,
+			Position = UDim2.fromOffset(16, 14), Size = UDim2.fromOffset(260, 22), Parent = panel,
+		})
+		if description then
+			textLabel({
+				Text = description, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = SUB,
+				TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(16, 39),
+				Size = UDim2.new(1, -32, 0, 18), Parent = panel,
+			})
+		end
+		return panel
+	end
+	local function headerSwitch(panel, initial, callback)
+		local switch
+		switch = makeSwitch(panel, UDim2.new(1, -14, 0, 15), Vector2.new(1, 0), initial, function(v)
+			switch.Set(v)
+			callback(v)
+		end)
+		return switch
+	end
+	local function addSlider(panel, y, title, minValue, maxValue, step, value, format, callback)
+		textLabel({
+			Text = title, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = SUB,
+			Position = UDim2.fromOffset(16, y), Size = UDim2.fromOffset(180, 18), Parent = panel,
+		})
+		local valueLabel = textLabel({
+			Text = "", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = SUB,
+			TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -14, 0, y), Size = UDim2.fromOffset(80, 18), Parent = panel,
+		})
+		makeSlider(panel, {
+			pos = UDim2.fromOffset(16, y + 28), size = UDim2.new(1, -32, 0, 6),
+			min = minValue, max = maxValue, step = step, value = value,
+			label = valueLabel, idleColor = SUB, format = format, onChange = callback,
+		})
+	end
+	local function addToggleRow(panel, y, title, initial, callback)
+		textLabel({
+			Text = title, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = SUB,
+			TextYAlignment = Enum.TextYAlignment.Center, Position = UDim2.fromOffset(16, y),
+			Size = UDim2.fromOffset(220, 36), Parent = panel,
+		})
+		local switch
+		switch = makeSwitch(panel, UDim2.new(1, -14, 0, y + 7), Vector2.new(1, 0), initial, function(v)
+			switch.Set(v)
+			callback(v)
+		end)
+		return switch
+	end
+	local mainCard = makeCard(32, 190, "Aim Assist", "Hold the bind · closest head inside the FOV")
+	new("Frame", {
+		Position = UDim2.fromOffset(14, 68), Size = UDim2.new(1, -28, 0, 1),
+		BackgroundColor3 = WHITE, BackgroundTransparency = 0.9, BorderSizePixel = 0, Parent = mainCard,
+	})
+	local aimSwitch
+	aimSwitch = makeSwitch(mainCard, UDim2.new(1, -14, 0, 15), Vector2.new(1, 0), false, function(v)
+		Aim.Enabled = v
+		Aim.InputDown = false
+		aimSwitch.Set(v)
+		persist()
+		notify("Aim Assist: " .. (v and "ON" or "OFF"))
+	end)
+	textLabel({
+		Text = "Mouse bind", Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = SUB,
+		TextYAlignment = Enum.TextYAlignment.Center, Position = UDim2.fromOffset(16, 78),
+		Size = UDim2.fromOffset(160, 34), Parent = mainCard,
+	})
+	local bindButton = new("TextButton", {
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 81),
+		Size = UDim2.fromOffset(138, 30), BackgroundColor3 = WHITE, BackgroundTransparency = 0.92,
+		Text = MOUSE_NAMES[Aim.Bind], Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = TEXT,
+		AutoButtonColor = false, BorderSizePixel = 0, Parent = mainCard,
+	}, { corner(nil, 9) })
+	stroke(bindButton, 0.7, 1)
+	addSlider(mainCard, 124, "Aim speed", 1, 30, 1, Aim.Smooth,
+		function(v) return string.format("%d", v) end, function(v)
+			Aim.Smooth = v
+			persist()
+		end)
+	local fovCard = makeCard(232, 122, "Animated FOV", "Dual rotating segments · lock pulse")
+	headerSwitch(fovCard, Aim.ShowFOV, function(v)
+		Aim.ShowFOV = v
+		persist()
+	end)
+	addSlider(fovCard, 58, "Radius", 40, 300, 5, Aim.FOV,
+		function(v) return string.format("%d px", v) end, function(v)
+			Aim.FOV = v
+			persist()
+		end)
+	local targetCard = makeCard(364, 146, "Target / HUD", "Players only · no team or distance restriction")
+	addToggleRow(targetCard, 58, "Visible only", Aim.VisibleOnly, function(v)
+		Aim.VisibleOnly = v
+		persist()
+	end)
+	addToggleRow(targetCard, 98, "Target info panel", Aim.ShowTarget, function(v)
+		Aim.ShowTarget = v
+		persist()
+	end)
+	local capturing = false
+	local capturedAt = 0
+	local function refreshBind()
+		bindButton.Text = capturing and "Click a mouse button..." or MOUSE_NAMES[Aim.Bind]
+		bindButton.TextColor3 = capturing and GOLD or TEXT
+	end
+	bindButton.Activated:Connect(function()
+		if os.clock() - capturedAt < 0.25 then return end
+		play("Click")
+		if listening then
+			local previous = listening
+			listening = nil
+			previous.RefreshBind()
+		end
+		capturing = not capturing
+		Aim.InputDown = false
+		refreshBind()
+	end)
+	Aim.HandleInput = function(input, gameProcessed)
+		if capturing then
+			if input.UserInputType == Enum.UserInputType.Keyboard then
+				if input.KeyCode == Enum.KeyCode.Escape then
+					capturing = false
+					refreshBind()
+					return true
+				end
+				return false
+			end
+			if MOUSE_NAMES[input.UserInputType] then
+				Aim.Bind = input.UserInputType
+				capturedAt = os.clock()
+				capturing = false
+				refreshBind()
+				persist()
+				notify("Aim bind: " .. MOUSE_NAMES[Aim.Bind])
+				return true
+			end
+			return false
+		end
+		if listening or gameProcessed or not Aim.Enabled then return false end
+		if input.UserInputType == Aim.Bind then
+			Aim.InputDown = true
+			return true
+		end
+		return false
+	end
+	bind(UIS.InputEnded, function(input)
+		if input.UserInputType == Aim.Bind then Aim.InputDown = false end
+	end)
+	bind(UIS.WindowFocusReleased, function() Aim.InputDown = false end)
+	table.insert(features, {
+		Name = "Aim", Bind = nil,
+		Restore = function()
+			Aim.Enabled = stored.enabled == true
+			Aim.InputDown = false
+			aimSwitch.Set(Aim.Enabled)
+		end,
+	})
+	----------------------------------------------------------------
+	-- Animated FOV. Dashes are positioned once; per-frame work is only
+	-- two rotations and two UIScale updates, not dozens of GUI rebuilds.
+	----------------------------------------------------------------
+	local fovRoot = new("Frame", {
+		Name = "AimFov", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 0),
+		BackgroundTransparency = 1, Visible = false, Parent = floatGui,
+	})
+	local ringSegments = {}
+	local function makeRing(radius, count, length, thickness, transparency)
+		local ring = new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(radius * 2, radius * 2), BackgroundTransparency = 1, Parent = fovRoot,
+		})
+		for i = 1, count do
+			local angle = (i - 1) / count * math.pi * 2
+			local segment = new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromOffset(radius + math.cos(angle) * radius, radius + math.sin(angle) * radius),
+				Size = UDim2.fromOffset(length, thickness), Rotation = math.deg(angle) + 90,
+				BackgroundColor3 = ACCENT, BackgroundTransparency = transparency + (i % 3) * 0.1,
+				BorderSizePixel = 0, Parent = ring,
+			}, { pill() })
+			table.insert(ringSegments, segment)
+		end
+		local scale = new("UIScale", { Parent = ring })
+		return ring, scale
+	end
+	local outerRing, outerScale = makeRing(100, 36, 11, 2, 0.08)
+	local innerRing, innerScale = makeRing(83, 18, 8, 2, 0.42)
+	local centerDot = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(4, 4), BackgroundColor3 = ACCENT,
+		BackgroundTransparency = 0.1, BorderSizePixel = 0, Parent = fovRoot,
+	}, { pill() })
+	local lockedVisual = false
+	local function paintLock(locked)
+		if lockedVisual == locked then return end
+		lockedVisual = locked
+		local color = locked and GREEN or ACCENT
+		for _, segment in ipairs(ringSegments) do segment.BackgroundColor3 = color end
+		centerDot.BackgroundColor3 = color
+	end
+	----------------------------------------------------------------
+	-- Bottom floating target card: cached avatar + display/name + health.
+	----------------------------------------------------------------
+	local targetPanel = glassPanel(floatGui, UDim2.new(0.5, 0, 1, -18), UDim2.fromOffset(266, 78), 16, 0.82)
+	targetPanel.Name = "AimTargetInfo"
+	targetPanel.AnchorPoint = Vector2.new(0.5, 1)
+	targetPanel.BackgroundTransparency = 0.16
+	targetPanel.Visible = false
+	local targetScale = new("UIScale", { Parent = targetPanel })
+	local avatarFrame = new("Frame", {
+		Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(58, 58),
+		BackgroundColor3 = Color3.fromRGB(24, 25, 32), BorderSizePixel = 0, Parent = targetPanel,
+	}, { corner(nil, 13) })
+	local targetAvatar = new("ImageLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+		Image = "", ScaleType = Enum.ScaleType.Crop, Parent = avatarFrame,
+	}, { corner(nil, 13) })
+	local targetName = textLabel({
+		Text = "Target", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = WHITE,
+		TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(78, 9),
+		Size = UDim2.fromOffset(176, 20), Parent = targetPanel,
+	})
+	local targetUser = textLabel({
+		Text = "", Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = SUB,
+		TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(78, 29),
+		Size = UDim2.fromOffset(100, 16), Parent = targetPanel,
+	})
+	local healthText = textLabel({
+		Text = "", Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = GREEN,
+		TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -12, 0, 29), Size = UDim2.fromOffset(82, 16), Parent = targetPanel,
+	})
+	local healthTrack = new("Frame", {
+		Position = UDim2.fromOffset(78, 55), Size = UDim2.fromOffset(176, 7),
+		BackgroundColor3 = Color3.fromRGB(45, 47, 57), BorderSizePixel = 0, Parent = targetPanel,
+	}, { pill() })
+	local healthFill = new("Frame", {
+		Size = UDim2.fromScale(1, 1), BackgroundColor3 = GREEN, BorderSizePixel = 0, Parent = healthTrack,
+	}, { pill() })
+	local thumbnails, thumbnailPending = {}, {}
+	local targetPlayer, targetChar, targetHumanoid = nil, nil, nil
+	local lockPulse, healthAccumulator = 0, 0
+	local lastHealth = -1
+	local function clearTarget()
+		targetPlayer, targetChar, targetHumanoid = nil, nil, nil
+		targetPanel.Visible = false
+		lastHealth = -1
+		paintLock(false)
+	end
+	local function setTarget(player, char, humanoid)
+		if targetPlayer == player and targetChar == char then
+			targetHumanoid = humanoid
+			return
+		end
+		targetPlayer, targetChar, targetHumanoid = player, char, humanoid
+		lockPulse = 1
+		lastHealth = -1
+		targetName.Text = player.DisplayName
+		targetUser.Text = "@" .. player.Name
+		targetAvatar.Image = thumbnails[player.UserId] or ""
+		targetPanel.Visible = Aim.ShowTarget
+		targetScale.Scale = 0.92
+		tween(targetScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
+		paintLock(true)
+		if not thumbnails[player.UserId] and not thumbnailPending[player.UserId] then
+			thumbnailPending[player.UserId] = true
+			task.spawn(function()
+				local ok, image = pcall(function()
+					return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+				end)
+				thumbnailPending[player.UserId] = nil
+				if ok and image then
+					thumbnails[player.UserId] = image
+					if targetPlayer == player then targetAvatar.Image = image end
+				end
+			end)
+		end
+	end
+	bind(Players.PlayerRemoving, function(player)
+		thumbnails[player.UserId], thumbnailPending[player.UserId] = nil, nil
+		if targetPlayer == player then clearTarget() end
+	end)
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.IgnoreWater = true
+	local rayIgnore = {}
+	local function findTarget(camera, mouse)
+		local bestDistance = Aim.FOV
+		local bestPlayer, bestChar, bestHumanoid, bestPart = nil, nil, nil, nil
+		rayIgnore[1] = LocalPlayer.Character
+		rayParams.FilterDescendantsInstances = rayIgnore
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= LocalPlayer then
+				local char = player.Character
+				local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+				local part = char and char:FindFirstChild("Head")
+				if humanoid and humanoid.Health > 0 and part and part:IsA("BasePart") then
+					local point, depth = camera:WorldToScreenPoint(part.Position)
+					if depth > 0 then
+						local distance = (point - mouse).Magnitude
+						if distance < bestDistance then
+							local visible = true
+							if Aim.VisibleOnly then
+								local hit = workspace:Raycast(camera.CFrame.Position, part.Position - camera.CFrame.Position, rayParams)
+								visible = not hit or hit.Instance:IsDescendantOf(char)
+							end
+							if visible then
+								bestDistance = distance
+								bestPlayer, bestChar, bestHumanoid, bestPart = player, char, humanoid, part
+							end
+						end
+					end
+				end
+			end
+		end
+		return bestPlayer, bestChar, bestHumanoid, bestPart
+	end
+	local renderName = "Psychedelic_Aim_Render"
+	RunService:BindToRenderStep(renderName, Enum.RenderPriority.Camera.Value + 1, function(dt)
+		if not Aim.Enabled then
+			if fovRoot.Visible then fovRoot.Visible = false end
+			if targetPlayer then clearTarget() end
+			return
+		end
+		local camera = workspace.CurrentCamera
+		if not camera then
+			fovRoot.Visible = false
+			clearTarget()
+			return
+		end
+		local mouse = UIS:GetMouseLocation()
+		fovRoot.Position = UDim2.fromOffset(mouse.X, mouse.Y)
+		if fovRoot.Visible ~= Aim.ShowFOV then fovRoot.Visible = Aim.ShowFOV end
+		if Aim.InputDown then
+			local player, char, humanoid, part = findTarget(camera, mouse)
+			if player then
+				setTarget(player, char, humanoid)
+				local desired = CFrame.lookAt(camera.CFrame.Position, part.Position)
+				camera.CFrame = camera.CFrame:Lerp(desired, 1 - math.exp(-math.min(dt, 0.1) * Aim.Smooth))
+			elseif targetPlayer or targetPanel.Visible then
+				clearTarget()
+			end
+		elseif targetPlayer then
+			clearTarget()
+		end
+		local locked = targetPlayer ~= nil
+		paintLock(locked)
+		lockPulse = math.max(0, lockPulse - dt * 2.8)
+		local time = os.clock()
+		local pulse = locked and 1 + math.sin(time * 12) * 0.025 or 1 + math.sin(time * 3) * 0.01
+		local scale = Aim.FOV / 100 * pulse * (1 + lockPulse * 0.1)
+		outerScale.Scale = scale
+		innerScale.Scale = scale
+		outerRing.Rotation = (time * (locked and 90 or 22)) % 360
+		innerRing.Rotation = (-time * (locked and 125 or 35)) % 360
+		local showTargetPanel = locked and Aim.ShowTarget
+		if targetPanel.Visible ~= showTargetPanel then targetPanel.Visible = showTargetPanel end
+		if showTargetPanel then
+			healthAccumulator += dt
+			if healthAccumulator >= 0.1 or lastHealth < 0 then
+				healthAccumulator = 0
+				local health = targetHumanoid and math.max(0, targetHumanoid.Health) or 0
+				local maximum = targetHumanoid and math.max(1, targetHumanoid.MaxHealth) or 100
+				if health ~= lastHealth then
+					lastHealth = health
+					local fraction = math.clamp(health / maximum, 0, 1)
+					local color = fraction > 0.55 and GREEN or (fraction > 0.25 and YELLOW or RED)
+					healthText.Text = string.format("%d / %d HP", math.floor(health + 0.5), math.floor(maximum + 0.5))
+					healthText.TextColor3 = color
+					healthFill.BackgroundColor3 = color
+					healthFill.Size = UDim2.fromScale(fraction, 1)
+				end
+			end
+		end
+	end)
+	table.insert(cleanups, function()
+		aimAlive = false
+		Aim.Enabled, Aim.InputDown = false, false
+		Aim.HandleInput = nil
+		RunService:UnbindToRenderStep(renderName)
+		fovRoot.Visible = false
+		targetPanel.Visible = false
+		if savePending then saveSettings() end
+	end)
+end
+--------------------------------------------------------------------
 -- AVATAR effects: Self Chams / China Hat / Jump Circle / Trail
 -- MISC: Aspect Ratio
 --------------------------------------------------------------------
@@ -3307,7 +3791,7 @@ do
 			Parent = panel,
 		})
 		local sw
-		sw = makeSwitch(panel, UDim2.new(1, -14, 0, 15), Vector2.new(1, 0), false, function(v)
+		sw = makeSwitch(panel, UDim2.new(1, -14, 0, 15), Vector2.new(1, 0), cfg.initial == true, function(v)
 			sw.Set(v)
 			if cfg.onToggle then cfg.onToggle(v) end
 		end)
@@ -3473,14 +3957,18 @@ do
 
 
 	----------------------------------------------------------------
-	-- SELF CHAMS
+	-- SELF CHAMS + local classic/layered clothing removal
 	----------------------------------------------------------------
-	local SC = { Enabled = false, Mode = 1, Color = ACCENT, hl = nil, saved = {}, hue = 0, acc = 0 }
+	local SC = {
+		Enabled = false, Mode = 1, Color = ACCENT, hl = nil, saved = {}, hidden = {},
+		hue = 0, acc = 0, char = nil, descConn = nil,
+	}
 	local function scClearParts()
-		for part, st in pairs(SC.saved) do
+		for part, state in pairs(SC.saved) do
 			if part.Parent then
-				part.Material = st.m
-				part.Color = st.c
+				part.Material = state.m
+				part.Color = state.c
+				if state.t ~= nil and part:IsA("MeshPart") then part.TextureID = state.t end
 			end
 		end
 		SC.saved = {}
@@ -3491,21 +3979,95 @@ do
 			SC.hl = nil
 		end
 	end
+	local function scIsAccessory(part, char)
+		local parent = part.Parent
+		while parent and parent ~= char do
+			if parent:IsA("Accessory") or parent:IsA("Tool") then return true end
+			parent = parent.Parent
+		end
+		return false
+	end
+	local function scHideDescendant(d)
+		local char = SC.char
+		if not SC.Enabled or not char or not d:IsDescendantOf(char) then return end
+		local existing = SC.hidden[d]
+		if existing then
+			if d[existing.property] ~= existing.hidden then d[existing.property] = existing.hidden end
+			return
+		end
+		local property
+		if d:IsA("Shirt") then
+			property = "ShirtTemplate"
+		elseif d:IsA("Pants") then
+			property = "PantsTemplate"
+		elseif d:IsA("ShirtGraphic") then
+			property = "Graphic"
+		end
+		if property then
+			SC.hidden[d] = { property = property, value = d[property], hidden = "" }
+			d[property] = ""
+			return
+		end
+		-- Layered clothing is rendered through Accessory handles. Hide those
+		-- handles and their decals, but never hide the actual body parts.
+		if (d:IsA("BasePart") or d:IsA("Decal") or d:IsA("Texture")) and scIsAccessory(d, char) then
+			property = d:IsA("BasePart") and "LocalTransparencyModifier" or "Transparency"
+			SC.hidden[d] = { property = property, value = d[property], hidden = 1 }
+			d[property] = 1
+		end
+	end
+	local function scRestoreClothes()
+		for instance, state in pairs(SC.hidden) do
+			if instance.Parent then
+				pcall(function() instance[state.property] = state.value end)
+			end
+		end
+		SC.hidden = {}
+	end
+	local function scEnforceClothes()
+		for instance, state in pairs(SC.hidden) do
+			if instance.Parent and instance[state.property] ~= state.hidden then
+				pcall(function() instance[state.property] = state.hidden end)
+			end
+		end
+	end
+	local function scDisconnectChar()
+		if SC.descConn then
+			pcall(function() SC.descConn:Disconnect() end)
+			SC.descConn = nil
+		end
+		SC.char = nil
+	end
+	local function scTrackChar(char)
+		if SC.char == char and SC.descConn then return end
+		scRestoreClothes()
+		scDisconnectChar()
+		SC.char = char
+		SC.descConn = char.DescendantAdded:Connect(function(d)
+			if not SC.Enabled then return end
+			scHideDescendant(d)
+			if d:IsA("BasePart") and not scIsAccessory(d, char) then SC.acc = 1 end
+		end)
+		for _, d in ipairs(char:GetDescendants()) do scHideDescendant(d) end
+	end
 	local function scApply()
 		local char = getChar()
 		if not char or not SC.Enabled then return end
+		scTrackChar(char)
+		scEnforceClothes()
 		local color = SC.Color
 		if SC.Mode == 1 then -- ForceField
 			scDropHl()
 			for _, d in ipairs(char:GetDescendants()) do
-				if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then
+				if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" and not scIsAccessory(d, char) then
 					if not SC.saved[d] then
-						SC.saved[d] = { m = d.Material, c = d.Color }
+						SC.saved[d] = { m = d.Material, c = d.Color, t = d:IsA("MeshPart") and d.TextureID or nil }
 					end
 					if d.Material ~= Enum.Material.ForceField or d.Color ~= color then
 						d.Material = Enum.Material.ForceField
 						d.Color = color
 					end
+					if d:IsA("MeshPart") and d.TextureID ~= "" then d.TextureID = "" end
 				end
 			end
 		else -- Flat / Chromatic (Highlight)
@@ -3513,8 +4075,7 @@ do
 			if not SC.hl or SC.hl.Parent ~= char then
 				scDropHl()
 				SC.hl = newP("Highlight", {
-					Name = "psy_selfcham",
-					Adornee = char,
+					Name = "psy_selfcham", Adornee = char,
 					DepthMode = Enum.HighlightDepthMode.Occluded,
 				}, char)
 			end
@@ -3529,9 +4090,20 @@ do
 			end
 		end
 	end
+	SC.SetEnabled = function(v)
+		SC.Enabled = v
+		if v then
+			scApply()
+		else
+			scClearParts()
+			scDropHl()
+			scRestoreClothes()
+			scDisconnectChar()
+		end
+	end
 	bind(RunService.Heartbeat, function(dt)
 		if not SC.Enabled then return end
-		SC.acc = SC.acc + dt
+		SC.acc += dt
 		if SC.Mode == 3 and SC.hl then
 			SC.hue = (SC.hue + dt * 0.25) % 1
 			SC.hl.FillColor = Color3.fromHSV(SC.hue, 0.9, 1)
@@ -3541,16 +4113,20 @@ do
 			scApply()
 		end
 	end)
-	bind(LocalPlayer.CharacterAdded, function()
+	bind(LocalPlayer.CharacterAdded, function(char)
+		scClearParts()
+		scDropHl()
+		scRestoreClothes()
+		scDisconnectChar()
 		task.wait(1)
-		SC.saved = {}
-		SC.hl = nil
-		scApply()
+		if char == LocalPlayer.Character and SC.Enabled then scApply() end
 	end)
 	table.insert(cleanups, function()
 		SC.Enabled = false
 		scClearParts()
 		scDropHl()
+		scRestoreClothes()
+		scDisconnectChar()
 	end)
 
 	----------------------------------------------------------------
@@ -3843,13 +4419,7 @@ do
 			scApply()
 		end,
 		onToggle = function(v)
-			SC.Enabled = v
-			if v then
-				scApply()
-			else
-				scClearParts()
-				scDropHl()
-			end
+			SC.SetEnabled(v)
 		end,
 		extras = {
 			{
@@ -3998,12 +4568,96 @@ do
 		Size = UDim2.new(1, -32, 0, 16),
 		Parent = miscScroll,
 	})
-	miscScroll.CanvasSize = UDim2.new(0, 0, 0, 32 + aspectH + 40)
+	----------------------------------------------------------------
+	-- Camera FOV: smooth zoom-out/widen, independent from Aim's pixel radius.
+	----------------------------------------------------------------
+	local cameraStored = type(savedSettings.extras.cameraFov) == "table" and savedSettings.extras.cameraFov or {}
+	savedSettings.extras.cameraFov = cameraStored
+	local CameraFOV = {
+		Enabled = cameraStored.enabled == true,
+		Value = math.clamp(tonumber(cameraStored.value) or 70, 30, 120),
+	}
+	local cameraAlive, cameraSavePending = true, false
+	local cameraBase, cameraCurrent, cameraRef = 70, 70, nil
+	local cameraRestoring = false
+	local function saveCameraFOV()
+		cameraStored.enabled, cameraStored.value = CameraFOV.Enabled, CameraFOV.Value
+		if cameraSavePending then return end
+		cameraSavePending = true
+		task.delay(0.25, function()
+			cameraSavePending = false
+			if cameraAlive then saveSettings() end
+		end)
+	end
+	bind(RunService.RenderStepped, function(dt)
+		local camera = workspace.CurrentCamera
+		if not camera then return end
+		if camera ~= cameraRef then
+			cameraRef = camera
+			cameraBase = camera.FieldOfView
+			cameraCurrent = camera.FieldOfView
+			cameraRestoring = CameraFOV.Enabled
+		end
+		local target = CameraFOV.Enabled and CameraFOV.Value or cameraBase
+		cameraCurrent += (target - cameraCurrent) * (1 - math.exp(-math.min(dt, 0.1) * 9))
+		if CameraFOV.Enabled or cameraRestoring then
+			camera.FieldOfView = cameraCurrent
+			if not CameraFOV.Enabled and math.abs(cameraCurrent - cameraBase) < 0.02 then
+				camera.FieldOfView = cameraBase
+				cameraCurrent = cameraBase
+				cameraRestoring = false
+			end
+		end
+	end)
+	local fovY = 32 + aspectH + 32
+	local fovH = featureBlock(miscScroll, fovY, {
+		name = "Camera FOV",
+		initial = CameraFOV.Enabled,
+		onToggle = function(v)
+			if v and cameraRef then
+				if not cameraRestoring then cameraBase = cameraRef.FieldOfView end
+				cameraCurrent = cameraRef.FieldOfView
+			end
+			CameraFOV.Enabled = v
+			cameraRestoring = true
+			saveCameraFOV()
+		end,
+		extras = {
+			{
+				kind = "slider", label = "Field of view",
+				min = 30, max = 120, step = 1, value = CameraFOV.Value,
+				format = function(x) return string.format("%d°", x) end,
+				onChange = function(x)
+					CameraFOV.Value = x
+					saveCameraFOV()
+				end,
+			},
+		},
+	})
+	textLabel({
+		Text = "70° = usual view · higher = wider / farther view",
+		Font = Enum.Font.Gotham,
+		TextSize = 10,
+		TextColor3 = Color3.fromRGB(100, 106, 118),
+		Position = UDim2.fromOffset(16, fovY + fovH + 8),
+		Size = UDim2.new(1, -32, 0, 16),
+		Parent = miscScroll,
+	})
+	miscScroll.CanvasSize = UDim2.new(0, 0, 0, fovY + fovH + 40)
+	table.insert(cleanups, function()
+		cameraAlive = false
+		local shouldRestore = CameraFOV.Enabled or cameraRestoring
+		CameraFOV.Enabled = false
+		if cameraRef and shouldRestore then pcall(function() cameraRef.FieldOfView = cameraBase end) end
+		if cameraSavePending then saveSettings() end
+	end)
 end
 
 
 -- Keybind handling
 bind(UIS.InputBegan, function(i, gp)
+	-- Aim owns its hold-to-aim mouse input and its capture dialog.
+	if Aim.HandleInput and Aim.HandleInput(i, gp) then return end
 	if listening then
 		local f = listening
 		if i.UserInputType == Enum.UserInputType.Keyboard then
@@ -4045,15 +4699,20 @@ local function setTab(name)
 	featPage.Visible = (name == "Features")
 	visPage.Visible = (name == "Visuals")
 	if Chams.Page then Chams.Page.Visible = (name == "ESP") end
+	if Aim.Page then Aim.Page.Visible = (name == "Aim") end
 	if name ~= "Features" then overlay.Visible = false end
-	for n, t in pairs({ Home = tabHome, Features = tabFeat, Visuals = tabVis, ESP = tabEsp }) do
+	for n, t in pairs({ Home = tabHome, Features = tabFeat, Visuals = tabVis, ESP = tabEsp, Aim = tabAim }) do
 		local act = (n == name)
 		local bg = act and TAB_ACTIVE_BG or TAB_IDLE_BG
 		t.pill:SetAttribute("BaseBG", bg)
 		t.ind:SetAttribute("BaseBG", act and 0 or 1)
 		tween(t.pill, 0.3, { BackgroundTransparency = bg })
 		tween(t.ind, 0.3, { BackgroundTransparency = act and 0 or 1 })
-		tween(t.img, 0.3, { ImageColor3 = act and WHITE or SUB })
+		if t.SetIconColor then
+			t.SetIconColor(act and WHITE or SUB)
+		else
+			tween(t.img, 0.3, { ImageColor3 = act and WHITE or SUB })
+		end
 	end
 end
 tabHome.btn.Activated:Connect(function()
@@ -4071,6 +4730,10 @@ end)
 tabEsp.btn.Activated:Connect(function()
 	play("Tab")
 	setTab("ESP")
+end)
+tabAim.btn.Activated:Connect(function()
+	play("Tab")
+	setTab("Aim")
 end)
 setTab("Home")
 --------------------------------------------------------------------
