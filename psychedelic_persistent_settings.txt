@@ -3643,7 +3643,8 @@ do
 				if humanoid and humanoid.Health > 0 and part and part:IsA("BasePart") then
 					local point, onScreen = camera:WorldToScreenPoint(part.Position)
 					if onScreen then
-						local distance = (point - mouse).Magnitude
+						local screenPoint = Vector2.new(point.X, point.Y)
+						local distance = (screenPoint - mouse).Magnitude
 						if distance < bestDistance then
 							local visible = true
 							if Aim.VisibleOnly then
