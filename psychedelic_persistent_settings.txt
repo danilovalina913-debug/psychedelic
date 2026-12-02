@@ -4731,6 +4731,116 @@ do
 	end)
 
 	----------------------------------------------------------------
+	-- DIAMOND AURA (orbiting gems)
+	-- small, matte (non-shiny) diamonds that orbit + spin around the character
+	----------------------------------------------------------------
+	local AURA = {
+		Enabled = false, Color = ACCENT, Rainbow = false,
+		Count = 6, Radius = 3.4, Speed = 1.0, Size = 0.45,
+		gems = {}, folder = nil, root = nil, t = 0, conn = nil,
+	}
+	-- Pyramid mesh = a true gem half; nil on executors without it -> rhombus fallback
+	local AURA_PYR = (Enum.MeshType and Enum.MeshType.Pyramid) or nil
+	local function auraClear()
+		if AURA.folder then pcall(function() AURA.folder:Destroy() end) end
+		AURA.folder, AURA.gems, AURA.root = nil, {}, nil
+	end
+	local function auraMakeGem(parent, s, color)
+		if AURA_PYR then
+			-- bipyramid diamond: two square pyramids joined base-to-base
+			local top = newP("Part", {
+				Size = Vector3.new(s, s * 0.5, s), Material = Enum.Material.SmoothPlastic,
+				Transparency = 0.08, Reflectance = 0, Color = color,
+				Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false,
+				CastShadow = false,
+			}, parent)
+			newP("SpecialMesh", { MeshType = AURA_PYR }, top)
+			local bot = newP("Part", {
+				Size = Vector3.new(s, s * 0.5, s), Material = Enum.Material.SmoothPlastic,
+				Transparency = 0.08, Reflectance = 0, Color = color,
+				Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false,
+				CastShadow = false,
+			}, parent)
+			newP("SpecialMesh", { MeshType = AURA_PYR }, bot)
+			return { top = top, bot = bot, half = s * 0.25 }
+		else
+			-- fallback: small diamond-rhombus (thin block tilted 45 degrees)
+			local p = newP("Part", {
+				Size = Vector3.new(s * 0.7, s * 0.9, s * 0.22), Material = Enum.Material.SmoothPlastic,
+				Transparency = 0.08, Reflectance = 0, Color = color,
+				Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false,
+				CastShadow = false,
+			}, parent)
+			return { top = p, bot = nil, half = 0 }
+		end
+	end
+	local function auraBuild(root)
+		auraClear()
+		AURA.root = root
+		AURA.folder = newP("Folder", { Name = "psy_aura" }, workspace)
+		local n = math.max(3, math.floor(AURA.Count))
+		for i = 1, n do
+			local g = auraMakeGem(AURA.folder, AURA.Size, AURA.Color)
+			g.phase = (i - 1) / n
+			table.insert(AURA.gems, g)
+		end
+	end
+	local function auraStep(dt)
+		local char = getChar()
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if not root then
+			if AURA.root then auraClear() end
+			return
+		end
+		if root ~= AURA.root or not AURA.folder or not AURA.folder.Parent then
+			auraBuild(root)
+		end
+		AURA.t = AURA.t + dt
+		local R, spd = AURA.Radius, AURA.Speed
+		local n = #AURA.gems
+		local cam = workspace.CurrentCamera
+		local close = cam and (cam.CFrame.Position - root.Position).Magnitude < 3
+		local vis = close and 1 or 0
+		for i, g in ipairs(AURA.gems) do
+			local ph = g.phase
+			local ang = AURA.t * spd + ph * 6.2831853
+			local bob = math.sin(AURA.t * 1.5 + ph * 6.2831853) * 0.35
+			local D = root.CFrame * CFrame.new(math.cos(ang) * R, 1.7 + bob, math.sin(ang) * R)
+			local spin = CFrame.Angles(0, AURA.t * 2.4 + ph * 9.42, 0) * CFrame.Angles(math.rad(22), 0, math.rad(14))
+			local cf = D * spin
+			if g.bot then
+				g.top.CFrame = cf * CFrame.new(0, g.half, 0)
+				g.bot.CFrame = cf * CFrame.new(0, -g.half, 0) * CFrame.Angles(math.pi, 0, 0)
+			else
+				g.top.CFrame = cf * CFrame.Angles(0, 0, math.rad(45))
+			end
+			local col = AURA.Rainbow and Color3.fromHSV((AURA.t * 0.12 + ph) % 1, 0.45, 0.92) or AURA.Color
+			g.top.Color = col
+			if g.bot then g.bot.Color = col end
+			g.top.LocalTransparencyModifier = vis
+			if g.bot then g.bot.LocalTransparencyModifier = vis end
+		end
+	end
+	local function auraSet(on)
+		if AURA.conn then
+			AURA.conn:Disconnect()
+			AURA.conn = nil
+		end
+		if on then
+			AURA.conn = RunService.RenderStepped:Connect(auraStep)
+		else
+			auraClear()
+		end
+	end
+	bind(LocalPlayer.CharacterAdded, function()
+		if AURA.Enabled then auraClear() end
+	end)
+	table.insert(cleanups, function()
+		AURA.Enabled = false
+		auraSet(false)
+	end)
+
+	----------------------------------------------------------------
 	-- VISUALS sub-page layout (unified blocks)
 	----------------------------------------------------------------
 	local Y = 10
@@ -4825,6 +4935,66 @@ do
 				onChange = function(x)
 					TR.Life = x
 					if TR.Enabled then trBuild() end
+				end,
+			},
+		},
+	}))
+
+	add(featureBlock(visEffectsScroll, Y, {
+		name = "Diamond Aura",
+		color = AURA.Color,
+		onColor = function(c)
+			AURA.Color = c
+		end,
+		onToggle = function(v)
+			AURA.Enabled = v
+			auraSet(v)
+		end,
+		extras = {
+			{
+				kind = "switch",
+				label = "Rainbow",
+				default = false,
+				onChange = function(v)
+					AURA.Rainbow = v
+				end,
+			},
+			{
+				kind = "slider",
+				label = "Count",
+				min = 3, max = 12, step = 1, value = AURA.Count,
+				format = function(x) return tostring(math.floor(x)) end,
+				onChange = function(x)
+					AURA.Count = math.floor(x)
+					if AURA.Enabled then auraClear() end
+				end,
+			},
+			{
+				kind = "slider",
+				label = "Size",
+				min = 0.2, max = 1.0, step = 0.05, value = AURA.Size,
+				format = function(x) return string.format("%.2f", x) end,
+				onChange = function(x)
+					AURA.Size = x
+					if AURA.Enabled then auraClear() end
+				end,
+			},
+			{
+				kind = "slider",
+				label = "Radius",
+				min = 2, max = 7, step = 0.1, value = AURA.Radius,
+				format = function(x) return string.format("%.1f", x) end,
+				onChange = function(x)
+					AURA.Radius = x
+				end,
+			},
+			{
+				kind = "slider",
+				label = "Speed",
+				min = 0, max = 3, step = 0.1, value = AURA.Speed,
+				format = function(x) return string.format("%.1fx", x) end,
+				onChange = function(x)
+					AURA.Speed = x
 				end,
 			},
 		},
