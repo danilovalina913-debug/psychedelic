@@ -2765,9 +2765,21 @@ do
 	----------------------------------------------------------------
 	local untrack
 	local function isMe(model)
+		if not model then return true end
 		if model == LocalPlayer.Character then return true end
 		local ok, player = pcall(function() return Players:GetPlayerFromCharacter(model) end)
-		return ok and player == LocalPlayer
+		if ok and player == LocalPlayer then return true end
+		-- Custom-body games: the visible rig often is NOT registered as
+		-- LocalPlayer.Character, so the checks above miss it. Catch it by
+		-- name (custom rigs usually keep the player's name) and by ancestry
+		-- (rig nested inside the real character, or vice-versa).
+		if model.Name == LocalPlayer.Name then return true end
+		local lc = LocalPlayer.Character
+		if lc then
+			if model:IsDescendantOf(lc) then return true end
+			if lc:IsDescendantOf(model) then return true end
+		end
+		return false
 	end
 	local function refreshParts(e)
 		table.clear(e.parts)
@@ -2882,7 +2894,7 @@ do
 	end
 	local function stepEntity(e, color, transparency, styleChanged, now)
 		local model = e.model
-		if not model.Parent or model == LocalPlayer.Character then
+		if not model.Parent or isMe(model) then
 			untrack(model)
 			return
 		end
@@ -4731,113 +4743,172 @@ do
 	end)
 
 	----------------------------------------------------------------
-	-- DIAMOND AURA (orbiting gems)
-	-- small, matte (non-shiny) diamonds that orbit + spin around the character
+	-- GRAYSCALE WORLD
+	-- Desaturate every part / decal / texture in workspace EXCEPT player
+	-- characters and the sky. Lighting (where the Sky lives) is never touched,
+	-- so the skybox and any color-correction stay fully colored.
 	----------------------------------------------------------------
-	local AURA = {
-		Enabled = false, Color = ACCENT, Rainbow = false,
-		Count = 6, Radius = 3.4, Speed = 1.0, Size = 0.45,
-		gems = {}, folder = nil, root = nil, t = 0, conn = nil,
-	}
-	-- Pyramid mesh = a true gem half; nil on executors without it -> rhombus fallback
-	local AURA_PYR = (Enum.MeshType and Enum.MeshType.Pyramid) or nil
-	local function auraClear()
-		if AURA.folder then pcall(function() AURA.folder:Destroy() end) end
-		AURA.folder, AURA.gems, AURA.root = nil, {}, nil
+	local GW = { Enabled = false, Strength = 1.0, saved = {}, conn = nil }
+	local function gwGray(c)
+		local g = c.R * 0.299 + c.G * 0.587 + c.B * 0.114
+		return Color3.new(g, g, g)
 	end
-	local function auraMakeGem(parent, s, color)
-		if AURA_PYR then
-			-- bipyramid diamond: two square pyramids joined base-to-base
-			local top = newP("Part", {
-				Size = Vector3.new(s, s * 0.5, s), Material = Enum.Material.SmoothPlastic,
-				Transparency = 0.08, Reflectance = 0, Color = color,
-				Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false,
-				CastShadow = false,
-			}, parent)
-			newP("SpecialMesh", { MeshType = AURA_PYR }, top)
-			local bot = newP("Part", {
-				Size = Vector3.new(s, s * 0.5, s), Material = Enum.Material.SmoothPlastic,
-				Transparency = 0.08, Reflectance = 0, Color = color,
-				Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false,
-				CastShadow = false,
-			}, parent)
-			newP("SpecialMesh", { MeshType = AURA_PYR }, bot)
-			return { top = top, bot = bot, half = s * 0.25 }
-		else
-			-- fallback: small diamond-rhombus (thin block tilted 45 degrees)
-			local p = newP("Part", {
-				Size = Vector3.new(s * 0.7, s * 0.9, s * 0.22), Material = Enum.Material.SmoothPlastic,
-				Transparency = 0.08, Reflectance = 0, Color = color,
-				Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false,
-				CastShadow = false,
-			}, parent)
-			return { top = p, bot = nil, half = 0 }
+	-- true if d belongs to (any) player's character -> keep colored
+	local function gwIsChar(d)
+		local node = d
+		while node do
+			if node == LocalPlayer.Character then return true end
+			local ok, pl = pcall(function() return Players:GetPlayerFromCharacter(node) end)
+			if ok and pl then return true end
+			node = node.Parent
+		end
+		return false
+	end
+	local function gwApply(d, strength)
+		if d:IsA("Terrain") then return end
+		if d:IsA("BasePart") then
+			if gwIsChar(d) then return end
+			if GW.saved[d] == nil then GW.saved[d] = { Color = d.Color, part = true } end
+			local o = GW.saved[d].Color
+			d.Color = o:Lerp(gwGray(o), strength)
+		elseif d:IsA("Decal") or d:IsA("Texture") then
+			if gwIsChar(d) then return end
+			if GW.saved[d] == nil then GW.saved[d] = { Color = d.Color3, decal = true } end
+			local o = GW.saved[d].Color
+			d.Color3 = o:Lerp(gwGray(o), strength)
 		end
 	end
-	local function auraBuild(root)
-		auraClear()
-		AURA.root = root
-		AURA.folder = newP("Folder", { Name = "psy_aura" }, workspace)
-		local n = math.max(3, math.floor(AURA.Count))
-		for i = 1, n do
-			local g = auraMakeGem(AURA.folder, AURA.Size, AURA.Color)
-			g.phase = (i - 1) / n
-			table.insert(AURA.gems, g)
-		end
+	local function gwScan(strength)
+		local list = workspace:GetDescendants()
+		for _, d in ipairs(list) do pcall(gwApply, d, strength) end
 	end
-	local function auraStep(dt)
-		local char = getChar()
-		local root = char and char:FindFirstChild("HumanoidRootPart")
-		if not root then
-			if AURA.root then auraClear() end
-			return
-		end
-		if root ~= AURA.root or not AURA.folder or not AURA.folder.Parent then
-			auraBuild(root)
-		end
-		AURA.t = AURA.t + dt
-		local R, spd = AURA.Radius, AURA.Speed
-		local n = #AURA.gems
-		local cam = workspace.CurrentCamera
-		local close = cam and (cam.CFrame.Position - root.Position).Magnitude < 3
-		local vis = close and 1 or 0
-		for i, g in ipairs(AURA.gems) do
-			local ph = g.phase
-			local ang = AURA.t * spd + ph * 6.2831853
-			local bob = math.sin(AURA.t * 1.5 + ph * 6.2831853) * 0.35
-			local D = root.CFrame * CFrame.new(math.cos(ang) * R, 1.7 + bob, math.sin(ang) * R)
-			local spin = CFrame.Angles(0, AURA.t * 2.4 + ph * 9.42, 0) * CFrame.Angles(math.rad(22), 0, math.rad(14))
-			local cf = D * spin
-			if g.bot then
-				g.top.CFrame = cf * CFrame.new(0, g.half, 0)
-				g.bot.CFrame = cf * CFrame.new(0, -g.half, 0) * CFrame.Angles(math.pi, 0, 0)
-			else
-				g.top.CFrame = cf * CFrame.Angles(0, 0, math.rad(45))
+	local function gwRecompute()
+		for d, s in pairs(GW.saved) do
+			if d.Parent then
+				pcall(function()
+					local g = gwGray(s.Color)
+					if s.part then d.Color = s.Color:Lerp(g, GW.Strength)
+					elseif s.decal then d.Color3 = s.Color:Lerp(g, GW.Strength) end
+				end)
 			end
-			local col = AURA.Rainbow and Color3.fromHSV((AURA.t * 0.12 + ph) % 1, 0.45, 0.92) or AURA.Color
-			g.top.Color = col
-			if g.bot then g.bot.Color = col end
-			g.top.LocalTransparencyModifier = vis
-			if g.bot then g.bot.LocalTransparencyModifier = vis end
 		end
 	end
-	local function auraSet(on)
-		if AURA.conn then
-			AURA.conn:Disconnect()
-			AURA.conn = nil
-		end
+	local function gwSet(on)
 		if on then
-			AURA.conn = RunService.RenderStepped:Connect(auraStep)
+			gwScan(GW.Strength)
+			GW.conn = bind(workspace.DescendantAdded, function(d)
+				if GW.Enabled then pcall(gwApply, d, GW.Strength) end
+			end)
 		else
-			auraClear()
+			if GW.conn then GW.conn:Disconnect() GW.conn = nil end
+			for d, s in pairs(GW.saved) do
+				if d.Parent then
+					pcall(function()
+						if s.part then d.Color = s.Color
+						elseif s.decal then d.Color3 = s.Color end
+					end)
+				end
+			end
+			GW.saved = {}
 		end
 	end
-	bind(LocalPlayer.CharacterAdded, function()
-		if AURA.Enabled then auraClear() end
-	end)
 	table.insert(cleanups, function()
-		AURA.Enabled = false
-		auraSet(false)
+		GW.Enabled = false
+		gwSet(false)
+	end)
+
+	----------------------------------------------------------------
+	-- SKYBOX
+	-- Replace the Lighting Sky with a custom skybox (6 faces = one asset).
+	-- Restores the original Sky on disable.
+	----------------------------------------------------------------
+	local SB = { Enabled = false, Asset = "rbxassetid://112747153389263", orig = nil, sky = nil }
+	local SB_FACES = { "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp" }
+	local function sbSet(on)
+		if on then
+			if SB.sky then pcall(function() SB.sky:Destroy() end) end
+			local existing = Lighting:FindFirstChildOfClass("Sky")
+			SB.orig = existing
+			if existing then pcall(function() existing.Enabled = false end) end
+			local sky = Instance.new("Sky")
+			sky.Name = "psy_sky"
+			for _, face in ipairs(SB_FACES) do pcall(function() sky[face] = SB.Asset end) end
+			sky.Parent = Lighting
+			SB.sky = sky
+		else
+			if SB.sky then pcall(function() SB.sky:Destroy() end) SB.sky = nil end
+			if SB.orig and SB.orig.Parent then pcall(function() SB.orig.Enabled = true end) end
+			SB.orig = nil
+		end
+	end
+	table.insert(cleanups, function()
+		SB.Enabled = false
+		sbSet(false)
+	end)
+
+	----------------------------------------------------------------
+	-- FPS BOOST
+	-- Potato-ify TEXTURES only: flatten every part to Plastic, drop
+	-- reflectance, blank MeshPart TextureID and hide Decal/Texture.
+	-- Does NOT touch render distance, Lighting, or our own visual effects
+	-- (psy_* objects and Terrain are skipped).
+	----------------------------------------------------------------
+	local FB = { Enabled = false, saved = {}, conn = nil }
+	local function fbIsPsy(d)
+		local node = d
+		while node do
+			local n = node.Name or ""
+			if #n >= 4 and string.sub(n, 1, 4) == "psy_" then return true end
+			node = node.Parent
+		end
+		return false
+	end
+	local function fbApply(d)
+		if d:IsA("Terrain") or fbIsPsy(d) then return end
+		if d:IsA("BasePart") then
+			if FB.saved[d] == nil then
+				FB.saved[d] = { Material = d.Material, Reflectance = d.Reflectance, mesh = d:IsA("MeshPart") }
+				if d:IsA("MeshPart") then FB.saved[d].TextureID = d.TextureID end
+			end
+			d.Material = Enum.Material.Plastic
+			d.Reflectance = 0
+			if d:IsA("MeshPart") then d.TextureID = "" end
+		elseif d:IsA("Decal") or d:IsA("Texture") then
+			if FB.saved[d] == nil then FB.saved[d] = { Transparency = d.Transparency } end
+			d.Transparency = 1
+		end
+	end
+	local function fbScan()
+		local list = workspace:GetDescendants()
+		for _, d in ipairs(list) do pcall(fbApply, d) end
+	end
+	local function fbSet(on)
+		if on then
+			fbScan()
+			FB.conn = bind(workspace.DescendantAdded, function(d)
+				if FB.Enabled then pcall(fbApply, d) end
+			end)
+		else
+			if FB.conn then FB.conn:Disconnect() FB.conn = nil end
+			for d, s in pairs(FB.saved) do
+				if d.Parent then
+					pcall(function()
+						if s.mesh ~= nil then
+							d.Material = s.Material
+							d.Reflectance = s.Reflectance
+							if s.mesh then d.TextureID = s.TextureID end
+						elseif s.Transparency ~= nil then
+							d.Transparency = s.Transparency
+						end
+					end)
+				end
+			end
+			FB.saved = {}
+		end
+	end
+	table.insert(cleanups, function()
+		FB.Enabled = false
+		fbSet(false)
 	end)
 
 	----------------------------------------------------------------
@@ -4941,63 +5012,39 @@ do
 	}))
 
 	add(featureBlock(visEffectsScroll, Y, {
-		name = "Diamond Aura",
-		color = AURA.Color,
-		onColor = function(c)
-			AURA.Color = c
-		end,
+		name = "Grayscale World",
 		onToggle = function(v)
-			AURA.Enabled = v
-			auraSet(v)
+			GW.Enabled = v
+			gwSet(v)
 		end,
 		extras = {
 			{
-				kind = "switch",
-				label = "Rainbow",
-				default = false,
-				onChange = function(v)
-					AURA.Rainbow = v
-				end,
-			},
-			{
 				kind = "slider",
-				label = "Count",
-				min = 3, max = 12, step = 1, value = AURA.Count,
-				format = function(x) return tostring(math.floor(x)) end,
+				label = "Strength",
+				min = 0, max = 100, step = 1, value = GW.Strength * 100,
+				format = function(x) return tostring(math.floor(x)) .. "%" end,
 				onChange = function(x)
-					AURA.Count = math.floor(x)
-					if AURA.Enabled then auraClear() end
-				end,
-			},
-			{
-				kind = "slider",
-				label = "Size",
-				min = 0.2, max = 1.0, step = 0.05, value = AURA.Size,
-				format = function(x) return string.format("%.2f", x) end,
-				onChange = function(x)
-					AURA.Size = x
-					if AURA.Enabled then auraClear() end
-				end,
-			},
-			{
-				kind = "slider",
-				label = "Radius",
-				min = 2, max = 7, step = 0.1, value = AURA.Radius,
-				format = function(x) return string.format("%.1f", x) end,
-				onChange = function(x)
-					AURA.Radius = x
-				end,
-			},
-			{
-				kind = "slider",
-				label = "Speed",
-				min = 0, max = 3, step = 0.1, value = AURA.Speed,
-				format = function(x) return string.format("%.1fx", x) end,
-				onChange = function(x)
-					AURA.Speed = x
+					GW.Strength = x / 100
+					if GW.Enabled then gwRecompute() end
 				end,
 			},
 		},
+	}))
+
+	add(featureBlock(visEffectsScroll, Y, {
+		name = "Skybox",
+		onToggle = function(v)
+			SB.Enabled = v
+			sbSet(v)
+		end,
+	}))
+
+	add(featureBlock(visEffectsScroll, Y, {
+		name = "FPS Boost",
+		onToggle = function(v)
+			FB.Enabled = v
+			fbSet(v)
+		end,
 	}))
 
 	visEffectsScroll.CanvasSize = UDim2.new(0, 0, 0, Y + 16)
