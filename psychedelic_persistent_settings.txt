@@ -4819,40 +4819,79 @@ do
 
 	----------------------------------------------------------------
 	-- SKYBOX
-	-- Replace the Lighting Sky with a custom skybox (6 faces = one asset).
-	-- Modifies the existing Sky in-place when possible (avoids two-Sky conflicts);
-	-- creates one if none exists. Restores originals on disable.
+	-- DESTROY every existing Sky in Lighting (direct + nested), then create a
+	-- fresh new Sky with the asset on all 6 faces and Enabled = true. On
+	-- disable, destroy ours and recreate the originals from saved face values.
+	-- This guarantees the old sky is fully removed and ours takes over.
 	----------------------------------------------------------------
-	local SB = { Enabled = false, Asset = "rbxassetid://6213224205", sky = nil, saved = {} }
+	local SB = { Enabled = false, Asset = "rbxassetid://136055162054954", sky = nil, saved = {} }
 	local SB_FACES = { "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp" }
 	local function sbSet(on)
 		if on then
-			local sky = Lighting:FindFirstChildOfClass("Sky")
-			if not sky then
-				sky = Instance.new("Sky")
-				sky.Name = "psy_sky"
-				sky.Parent = Lighting
-			end
-			SB.sky = sky
+			-- collect ALL existing Sky objects anywhere under Lighting + direct children,
+			-- save their face values, then DESTROY them so they cannot conflict
 			SB.saved = {}
-			for _, face in ipairs(SB_FACES) do
-				SB.saved[face] = sky[face]
-				pcall(function() sky[face] = SB.Asset end)
-			end
-			pcall(function() sky.Enabled = true end)
-		else
-			if SB.sky and SB.sky.Parent then
-				for _, face in ipairs(SB_FACES) do
-					if SB.saved[face] ~= nil then
-						pcall(function() SB.sky[face] = SB.saved[face] end)
+			local function harvest(parent)
+				if not parent then return end
+				for _, d in ipairs(parent:GetDescendants()) do
+					if d:IsA("Sky") then
+						table.insert(SB.saved, {
+							parent = parent,
+							bk = d.SkyboxBk, dn = d.SkyboxDn, ft = d.SkyboxFt,
+							lf = d.SkyboxLf, rt = d.SkyboxRt, up = d.SkyboxUp,
+							enabled = d.Enabled, celestial = d.CelestialBodies,
+							sun = d.SunTextureId, moon = d.MoonTextureId, star = d.StarCount,
+						})
+						pcall(function() d:Destroy() end)
 					end
 				end
 			end
-			-- if we created the Sky ourselves (no original faces), remove it
-			if SB.sky and SB.sky.Name == "psy_sky" then
-				pcall(function() SB.sky:Destroy() end)
+			harvest(Lighting)
+			-- also catch a Sky that is a direct child (GetDescendants skips the root)
+			local direct = Lighting:FindFirstChildOfClass("Sky")
+			if direct then
+				table.insert(SB.saved, {
+					parent = Lighting,
+					bk = direct.SkyboxBk, dn = direct.SkyboxDn, ft = direct.SkyboxFt,
+					lf = direct.SkyboxLf, rt = direct.SkyboxRt, up = direct.SkyboxUp,
+					enabled = direct.Enabled, celestial = direct.CelestialBodies,
+					sun = direct.SunTextureId, moon = direct.MoonTextureId, star = direct.StarCount,
+				})
+				pcall(function() direct:Destroy() end)
 			end
-			SB.sky = nil
+			-- create a fresh Sky with our asset on every face
+			local sky = Instance.new("Sky")
+			sky.Name = "psy_sky"
+			for _, face in ipairs(SB_FACES) do
+				pcall(function() sky[face] = SB.Asset end)
+			end
+			sky.CelestialBodies = false
+			sky.Enabled = true
+			sky.Parent = Lighting
+			SB.sky = sky
+		else
+			-- destroy our created sky
+			if SB.sky then pcall(function() SB.sky:Destroy() end) SB.sky = nil end
+			-- recreate the original skies from saved values
+			for _, s in ipairs(SB.saved) do
+				local ok, sky = pcall(function()
+					local sk = Instance.new("Sky")
+					sk.Name = "psy_sky_orig"
+					sk.SkyboxBk = s.bk or ""
+					sk.SkyboxDn = s.dn or ""
+					sk.SkyboxFt = s.ft or ""
+					sk.SkyboxLf = s.lf or ""
+					sk.SkyboxRt = s.rt or ""
+					sk.SkyboxUp = s.up or ""
+					sk.CelestialBodies = s.celestial
+					sk.SunTextureId = s.sun or ""
+					sk.MoonTextureId = s.moon or ""
+					sk.StarCount = s.star or 0
+					sk.Enabled = s.enabled
+					sk.Parent = s.parent
+					return sk
+				end)
+			end
 			SB.saved = {}
 		end
 	end
