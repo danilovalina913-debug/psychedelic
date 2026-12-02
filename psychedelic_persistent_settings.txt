@@ -4820,25 +4820,40 @@ do
 	----------------------------------------------------------------
 	-- SKYBOX
 	-- Replace the Lighting Sky with a custom skybox (6 faces = one asset).
-	-- Restores the original Sky on disable.
+	-- Modifies the existing Sky in-place when possible (avoids two-Sky conflicts);
+	-- creates one if none exists. Restores originals on disable.
 	----------------------------------------------------------------
-	local SB = { Enabled = false, Asset = "rbxassetid://112747153389263", orig = nil, sky = nil }
+	local SB = { Enabled = false, Asset = "rbxassetid://112747153389263", sky = nil, saved = {} }
 	local SB_FACES = { "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp" }
 	local function sbSet(on)
 		if on then
-			if SB.sky then pcall(function() SB.sky:Destroy() end) end
-			local existing = Lighting:FindFirstChildOfClass("Sky")
-			SB.orig = existing
-			if existing then pcall(function() existing.Enabled = false end) end
-			local sky = Instance.new("Sky")
-			sky.Name = "psy_sky"
-			for _, face in ipairs(SB_FACES) do pcall(function() sky[face] = SB.Asset end) end
-			sky.Parent = Lighting
+			local sky = Lighting:FindFirstChildOfClass("Sky")
+			if not sky then
+				sky = Instance.new("Sky")
+				sky.Name = "psy_sky"
+				sky.Parent = Lighting
+			end
 			SB.sky = sky
+			SB.saved = {}
+			for _, face in ipairs(SB_FACES) do
+				SB.saved[face] = sky[face]
+				pcall(function() sky[face] = SB.Asset end)
+			end
+			pcall(function() sky.Enabled = true end)
 		else
-			if SB.sky then pcall(function() SB.sky:Destroy() end) SB.sky = nil end
-			if SB.orig and SB.orig.Parent then pcall(function() SB.orig.Enabled = true end) end
-			SB.orig = nil
+			if SB.sky and SB.sky.Parent then
+				for _, face in ipairs(SB_FACES) do
+					if SB.saved[face] ~= nil then
+						pcall(function() SB.sky[face] = SB.saved[face] end)
+					end
+				end
+			end
+			-- if we created the Sky ourselves (no original faces), remove it
+			if SB.sky and SB.sky.Name == "psy_sky" then
+				pcall(function() SB.sky:Destroy() end)
+			end
+			SB.sky = nil
+			SB.saved = {}
 		end
 	end
 	table.insert(cleanups, function()
