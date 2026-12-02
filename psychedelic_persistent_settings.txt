@@ -4819,12 +4819,19 @@ do
 
 	----------------------------------------------------------------
 	-- SKYBOX
-	-- Loads the sky asset via game:GetObjects (executor API) so it works even
-	-- when the ID is a Model/package containing a Sky, not a raw texture.
-	-- buildSky tries: 1) a Sky inside the loaded asset -> clone it,
-	-- 2) a Decal/Texture inside -> use its .Texture on 6 faces,
-	-- 3) fallback: the ID itself as a texture on 6 faces.
-	-- Original skies are stashed (Parent = nil) and restored on disable.
+	-- Replaces the sky with one loaded from an asset / texture ID.
+	--
+	-- NOTE: Sky has NO "Enabled" property (only post-effects like Bloom/Blur
+	-- do). Setting s.Enabled throws "Enabled is not a valid member of Sky"
+	-- and used to abort the whole toggle BEFORE the sky was ever parented.
+	-- A Sky is active simply by being parented under Lighting.
+	--
+	-- sbLoadAsset uses the executor's game:GetObjects to pull the asset and
+	-- extract from it:
+	--   1) a ready-made Sky inside the asset -> clone it, keeping its faces
+	--   2) a Decal/Texture inside the asset -> its .Texture on all 6 faces
+	--   3) fallback -> the ID itself as a texture on all 6 faces
+	-- Originals are stashed with Parent = nil and restored on disable.
 	----------------------------------------------------------------
 	local SB = {
 		Enabled = false,
@@ -4833,95 +4840,120 @@ do
 		sky = nil, originals = {},
 	}
 	local SB_SIDES = { "Bk", "Dn", "Ft", "Lf", "Rt", "Up" }
-	local function sbBuildSky(id)
-		-- try to load the asset and extract a Sky or Decal/Texture from it
-		if game.GetObjects then
-			local ok, objs = pcall(function() return game:GetObjects("rbxassetid://" .. tostring(id)) end)
-			if ok and objs then
-				-- 1) a ready Sky inside the asset
-				for _, o in ipairs(objs) do
-					local found = nil
-					if o:IsA("Sky") then found = o
-					else found = o:FindFirstChildWhichIsA("Sky", true) end
-					if found then
-						local s = found:Clone()
-						s.Name = "psy_sky"
-						s.Enabled = true
-						return s
-					end
-				end
-				-- 2) a Decal/Texture inside -> stretch its Texture onto 6 faces
-				for _, o in ipairs(objs) do
-					local dec = nil
-					if o:IsA("Decal") then dec = o
-					elseif o:IsA("Texture") then dec = o
-					else dec = o:FindFirstChildWhichIsA("Decal", true) or o:FindFirstChildWhichIsA("Texture", true) end
-					if dec and dec.Texture ~= "" then
-						local s = Instance.new("Sky")
-						s.Name = "psy_sky"
-						for _, side in ipairs(SB_SIDES) do
-							pcall(function() s["Skybox" .. side] = dec.Texture end)
-						end
-						s.Enabled = true
-						return s
-					end
-					pcall(function() o:Destroy() end)
+
+	local function sbTexFace(sky, tex)
+		for _, side in ipairs(SB_SIDES) do
+			pcall(function() sky["Skybox" .. side] = tex end)
+		end
+	end
+
+	local function sbLoadAsset(id)
+		local getter = game.GetObjects
+		if not getter then return nil end
+		local ok, objs = pcall(function()
+			return game:GetObjects("rbxassetid://" .. tostring(id))
+		end)
+		if not ok or not objs then return nil end
+		-- 1) a ready-made Sky inside the asset -> clone it
+		for _, o in ipairs(objs) do
+			local found = nil
+			if o:IsA("Sky") then found = o
+			else found = o:FindFirstChildWhichIsA("Sky", true) end
+			if found then
+				local okc, clone = pcall(function() return found:Clone() end)
+				if okc and clone then return clone end
+			end
+		end
+		-- 2) a Decal/Texture inside -> use its texture on all 6 faces
+		for _, o in ipairs(objs) do
+			local dec = nil
+			if o:IsA("Decal") then dec = o
+			elseif o:IsA("Texture") then dec = o
+			else
+				dec = o:FindFirstChildWhichIsA("Decal", true)
+					or o:FindFirstChildWhichIsA("Texture", true)
+			end
+			if dec then
+				local tex = nil
+				pcall(function() tex = dec.Texture end)
+				if tex and tex ~= "" then
+					local s = Instance.new("Sky")
+					sbTexFace(s, tex)
+					return s
 				end
 			end
 		end
-		-- 3) fallback: use the ID directly as a texture on all 6 faces
+		return nil
+	end
+
+	local function sbBuildSky(id)
+		local sky = sbLoadAsset(id)
+		if sky then return sky end
+		-- 3) fallback: the ID itself as a texture on all 6 faces
 		local s = Instance.new("Sky")
-		s.Name = "psy_sky"
-		local tex = "rbxassetid://" .. tostring(id)
-		for _, side in ipairs(SB_SIDES) do
-			pcall(function() s["Skybox" .. side] = tex end)
-		end
-		s.CelestialBodies = false
-		s.Enabled = true
+		sbTexFace(s, "rbxassetid://" .. tostring(id))
+		-- real property name is CelestialBodiesShown ("CelestialBodies" does not exist)
+		pcall(function() s.CelestialBodiesShown = false end)
 		return s
 	end
-	local function sbSet(on)
-		if on then
-			-- remove any previous psy_sky
-			local old = Lighting:FindFirstChild("psy_sky")
-			if old then pcall(function() old:Destroy() end) end
-			-- stash original skies (Parent = nil), only once
-			if #SB.originals == 0 then
-				for _, v in ipairs(Lighting:GetChildren()) do
-					if v:IsA("Sky") and v.Name ~= "psy_sky" then
-						table.insert(SB.originals, v)
-						pcall(function() v.Parent = nil end)
-					end
+
+	local function sbStashOriginals()
+		-- snapshot the child list first: we reparent inside the loop, and
+		-- iterating a live table while removing from it skips entries
+		-- (this silently left the 2nd original Sky active)
+		local snapshot = {}
+		for _, v in ipairs(Lighting:GetChildren()) do
+			table.insert(snapshot, v)
+		end
+		for _, v in ipairs(snapshot) do
+			if v:IsA("Sky") then
+				local seen = false
+				for _, saved in ipairs(SB.originals) do
+					if saved == v then seen = true end
+				end
+				if not seen then
+					table.insert(SB.originals, v)
+					pcall(function() v.Parent = nil end)
 				end
 			end
-			local id = SB.Ids[SB.Index] or SB.Ids[1]
-			local sky = sbBuildSky(id)
-			sky.Parent = Lighting
-			SB.sky = sky
-		else
-			if SB.sky then pcall(function() SB.sky:Destroy() end) SB.sky = nil end
-			local old = Lighting:FindFirstChild("psy_sky")
-			if old then pcall(function() old:Destroy() end) end
-			-- restore originals
-			for _, v in ipairs(SB.originals) do
-				pcall(function() v.Parent = Lighting end)
-			end
-			SB.originals = {}
 		end
 	end
-	local function sbReapply()
-		if not SB.Enabled then return end
-		if SB.sky then pcall(function() SB.sky:Destroy() end) end
+
+	local function sbApply()
+		-- drop a previous psy_sky so only one is ever live
+		local old = Lighting:FindFirstChild("psy_sky")
+		if old then pcall(function() old:Destroy() end) end
+		sbStashOriginals()
 		local id = SB.Ids[SB.Index] or SB.Ids[1]
 		local sky = sbBuildSky(id)
+		sky.Name = "psy_sky"
 		sky.Parent = Lighting
 		SB.sky = sky
 	end
+
+	local function sbRestore()
+		if SB.sky then pcall(function() SB.sky:Destroy() end) SB.sky = nil end
+		local old = Lighting:FindFirstChild("psy_sky")
+		if old then pcall(function() old:Destroy() end) end
+		for _, v in ipairs(SB.originals) do
+			pcall(function() v.Parent = Lighting end)
+		end
+		SB.originals = {}
+	end
+
+	local function sbSet(on)
+		if on then sbApply() else sbRestore() end
+	end
+
+	local function sbReapply()
+		if not SB.Enabled then return end
+		sbApply()
+	end
+
 	table.insert(cleanups, function()
 		SB.Enabled = false
-		sbSet(false)
+		pcall(sbRestore)
 	end)
-
 	----------------------------------------------------------------
 	-- FPS BOOST
 	-- Potato-ify TEXTURES only: flatten every part to Plastic, drop
