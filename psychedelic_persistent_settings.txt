@@ -4823,7 +4823,7 @@ do
 	-- Modifies the existing Sky in-place when possible (avoids two-Sky conflicts);
 	-- creates one if none exists. Restores originals on disable.
 	----------------------------------------------------------------
-	local SB = { Enabled = false, Asset = "rbxassetid://112747153389263", sky = nil, saved = {} }
+	local SB = { Enabled = false, Asset = "rbxassetid://6213224205", sky = nil, saved = {} }
 	local SB_FACES = { "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp" }
 	local function sbSet(on)
 		if on then
