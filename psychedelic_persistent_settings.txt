@@ -4819,81 +4819,103 @@ do
 
 	----------------------------------------------------------------
 	-- SKYBOX
-	-- DESTROY every existing Sky in Lighting (direct + nested), then create a
-	-- fresh new Sky with the asset on all 6 faces and Enabled = true. On
-	-- disable, destroy ours and recreate the originals from saved face values.
-	-- This guarantees the old sky is fully removed and ours takes over.
+	-- Loads the sky asset via game:GetObjects (executor API) so it works even
+	-- when the ID is a Model/package containing a Sky, not a raw texture.
+	-- buildSky tries: 1) a Sky inside the loaded asset -> clone it,
+	-- 2) a Decal/Texture inside -> use its .Texture on 6 faces,
+	-- 3) fallback: the ID itself as a texture on 6 faces.
+	-- Original skies are stashed (Parent = nil) and restored on disable.
 	----------------------------------------------------------------
-	local SB = { Enabled = false, Asset = "rbxassetid://136055162054954", sky = nil, saved = {} }
-	local SB_FACES = { "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp" }
+	local SB = {
+		Enabled = false,
+		Index = 1,
+		Ids = { 112747153389263, 110290405998332, 93756493920633 },
+		sky = nil, originals = {},
+	}
+	local SB_SIDES = { "Bk", "Dn", "Ft", "Lf", "Rt", "Up" }
+	local function sbBuildSky(id)
+		-- try to load the asset and extract a Sky or Decal/Texture from it
+		if game.GetObjects then
+			local ok, objs = pcall(function() return game:GetObjects("rbxassetid://" .. tostring(id)) end)
+			if ok and objs then
+				-- 1) a ready Sky inside the asset
+				for _, o in ipairs(objs) do
+					local found = nil
+					if o:IsA("Sky") then found = o
+					else found = o:FindFirstChildWhichIsA("Sky", true) end
+					if found then
+						local s = found:Clone()
+						s.Name = "psy_sky"
+						s.Enabled = true
+						return s
+					end
+				end
+				-- 2) a Decal/Texture inside -> stretch its Texture onto 6 faces
+				for _, o in ipairs(objs) do
+					local dec = nil
+					if o:IsA("Decal") then dec = o
+					elseif o:IsA("Texture") then dec = o
+					else dec = o:FindFirstChildWhichIsA("Decal", true) or o:FindFirstChildWhichIsA("Texture", true) end
+					if dec and dec.Texture ~= "" then
+						local s = Instance.new("Sky")
+						s.Name = "psy_sky"
+						for _, side in ipairs(SB_SIDES) do
+							pcall(function() s["Skybox" .. side] = dec.Texture end)
+						end
+						s.Enabled = true
+						return s
+					end
+					pcall(function() o:Destroy() end)
+				end
+			end
+		end
+		-- 3) fallback: use the ID directly as a texture on all 6 faces
+		local s = Instance.new("Sky")
+		s.Name = "psy_sky"
+		local tex = "rbxassetid://" .. tostring(id)
+		for _, side in ipairs(SB_SIDES) do
+			pcall(function() s["Skybox" .. side] = tex end)
+		end
+		s.CelestialBodies = false
+		s.Enabled = true
+		return s
+	end
 	local function sbSet(on)
 		if on then
-			-- collect ALL existing Sky objects anywhere under Lighting + direct children,
-			-- save their face values, then DESTROY them so they cannot conflict
-			SB.saved = {}
-			local function harvest(parent)
-				if not parent then return end
-				for _, d in ipairs(parent:GetDescendants()) do
-					if d:IsA("Sky") then
-						table.insert(SB.saved, {
-							parent = parent,
-							bk = d.SkyboxBk, dn = d.SkyboxDn, ft = d.SkyboxFt,
-							lf = d.SkyboxLf, rt = d.SkyboxRt, up = d.SkyboxUp,
-							enabled = d.Enabled, celestial = d.CelestialBodies,
-							sun = d.SunTextureId, moon = d.MoonTextureId, star = d.StarCount,
-						})
-						pcall(function() d:Destroy() end)
+			-- remove any previous psy_sky
+			local old = Lighting:FindFirstChild("psy_sky")
+			if old then pcall(function() old:Destroy() end) end
+			-- stash original skies (Parent = nil), only once
+			if #SB.originals == 0 then
+				for _, v in ipairs(Lighting:GetChildren()) do
+					if v:IsA("Sky") and v.Name ~= "psy_sky" then
+						table.insert(SB.originals, v)
+						pcall(function() v.Parent = nil end)
 					end
 				end
 			end
-			harvest(Lighting)
-			-- also catch a Sky that is a direct child (GetDescendants skips the root)
-			local direct = Lighting:FindFirstChildOfClass("Sky")
-			if direct then
-				table.insert(SB.saved, {
-					parent = Lighting,
-					bk = direct.SkyboxBk, dn = direct.SkyboxDn, ft = direct.SkyboxFt,
-					lf = direct.SkyboxLf, rt = direct.SkyboxRt, up = direct.SkyboxUp,
-					enabled = direct.Enabled, celestial = direct.CelestialBodies,
-					sun = direct.SunTextureId, moon = direct.MoonTextureId, star = direct.StarCount,
-				})
-				pcall(function() direct:Destroy() end)
-			end
-			-- create a fresh Sky with our asset on every face
-			local sky = Instance.new("Sky")
-			sky.Name = "psy_sky"
-			for _, face in ipairs(SB_FACES) do
-				pcall(function() sky[face] = SB.Asset end)
-			end
-			sky.CelestialBodies = false
-			sky.Enabled = true
+			local id = SB.Ids[SB.Index] or SB.Ids[1]
+			local sky = sbBuildSky(id)
 			sky.Parent = Lighting
 			SB.sky = sky
 		else
-			-- destroy our created sky
 			if SB.sky then pcall(function() SB.sky:Destroy() end) SB.sky = nil end
-			-- recreate the original skies from saved values
-			for _, s in ipairs(SB.saved) do
-				local ok, sky = pcall(function()
-					local sk = Instance.new("Sky")
-					sk.Name = "psy_sky_orig"
-					sk.SkyboxBk = s.bk or ""
-					sk.SkyboxDn = s.dn or ""
-					sk.SkyboxFt = s.ft or ""
-					sk.SkyboxLf = s.lf or ""
-					sk.SkyboxRt = s.rt or ""
-					sk.SkyboxUp = s.up or ""
-					sk.CelestialBodies = s.celestial
-					sk.SunTextureId = s.sun or ""
-					sk.MoonTextureId = s.moon or ""
-					sk.StarCount = s.star or 0
-					sk.Enabled = s.enabled
-					sk.Parent = s.parent
-					return sk
-				end)
+			local old = Lighting:FindFirstChild("psy_sky")
+			if old then pcall(function() old:Destroy() end) end
+			-- restore originals
+			for _, v in ipairs(SB.originals) do
+				pcall(function() v.Parent = Lighting end)
 			end
-			SB.saved = {}
+			SB.originals = {}
 		end
+	end
+	local function sbReapply()
+		if not SB.Enabled then return end
+		if SB.sky then pcall(function() SB.sky:Destroy() end) end
+		local id = SB.Ids[SB.Index] or SB.Ids[1]
+		local sky = sbBuildSky(id)
+		sky.Parent = Lighting
+		SB.sky = sky
 	end
 	table.insert(cleanups, function()
 		SB.Enabled = false
@@ -5091,6 +5113,18 @@ do
 			SB.Enabled = v
 			sbSet(v)
 		end,
+		extras = {
+			{
+				kind = "dropdown",
+				label = "Sky",
+				opts = { "Sky 1", "Sky 2", "Sky 3" },
+				default = SB.Index,
+				onChange = function(i)
+					SB.Index = i
+					if SB.Enabled then sbReapply() end
+				end,
+			},
+		},
 	}))
 
 	add(featureBlock(visEffectsScroll, Y, {
