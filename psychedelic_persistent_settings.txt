@@ -3601,16 +3601,15 @@ do
 		end
 		return bestTarget, bestChar, bestHumanoid, bestPart
 	end
-	local function stillValid(camera, center)
+	local function stillValid()
+		-- Sticky lock: while the aim button is held, keep the current target
+		-- even if it goes behind a wall or leaves the FOV after a hard flick.
+		-- Only death / removal / despawn breaks the lock. FOV and Visible Check
+		-- only gate the initial acquisition in findTarget.
 		if not targetPlayer or not targetPart or not targetPart.Parent then return false end
 		local char, humanoid = validPlayer(targetPlayer)
 		if not char or char ~= targetChar or not targetPart:IsDescendantOf(char) then return false end
 		targetHumanoid = humanoid
-		local point, onScreen = camera:WorldToViewportPoint(targetPart.Position)
-		-- Keep the lock strictly inside the visible FOV circle; do not retain a
-		-- target in the 1.5x hysteresis area outside the actual reticle radius.
-		if not onScreen or screenDistance(point, center) > Aim.FOV then return false end
-		if Aim.VisibleOnly and not isVisible(camera, targetPart, char) then return false end
 		return true
 	end
 	local renderName = "Psychedelic_Aim_Render"
@@ -3673,7 +3672,7 @@ do
 		if active then
 			-- Sticky is automatic: never switch to a closer target while the
 			-- current one remains valid during this physical button hold.
-			if not stillValid(camera, center) then
+			if not stillValid() then
 				local player, char, humanoid, part = findTarget(camera, center)
 				if player then setTarget(player, char, humanoid, part) else clearTarget() end
 			end
