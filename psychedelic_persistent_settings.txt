@@ -7,16 +7,11 @@
 	- Menu is always centered, keybind: RightShift
 	- Visuals: ONE feature "Korblox + Headless" (R6 + R15, local only), slider only
 	- ESP tab (icon 99981886165940): sub tabs [ Chams | Esp | Visuals ]
-	  * Chams  = BoxHandleAdornment (NOT Highlight), one box per body part
-	             (Head, Torso / UpperTorso / LowerTorso, arms, legs; R6 + R15)
-	             head box is always a clean cube => every head has the same proportions
-	             color picker (HSV palette + hue bar + presets), rainbow, transparency
-	  * Esp    = placeholder
-	  * Visuals= "Hide Skin": hides the real skin of players + NPCs, only the chams boxes stay
-	  * Accessories / Tools / weapons are ignored by the boxes (but hidden by Hide Skin)
-	  * Players + NPCs (any Model with a Humanoid), local player excluded
-	  * Dead are removed automatically, new / respawned are attached instantly
-	  * Event-driven discovery, cached parts, one 30 Hz maintenance pass; no target limit
+	  * INTENTIONALLY EMPTY. All chams / 2D box / ESP code was removed.
+	  * The tab, the three sub tabs and their scroll frames are kept so a
+	    finished script can be dropped straight in.
+	  * The frames are exposed as getgenv().PsychedelicESP = { Page, Chams,
+	    Esp, Visuals, SetSub } so the replacement can parent into them.
 	- Aim tab: fixed Hold + Mouse method, instant Head/Torso/Nearest targeting,
 	  prediction, automatic FOV/ticks/reticle and target avatar/name/HP panel
 	- Self Chams: classic/layered clothing is hidden locally and restored on off
@@ -59,7 +54,7 @@ local CFG = {
 }
 -- Persistent UI settings (requires executor file APIs; safely falls back to session defaults).
 local SETTINGS_FILE = "Psychedelic_settings.json"
-local savedSettings = { features = {}, floats = {}, colors = {}, extras = {} }
+local savedSettings = { features = {}, floats = {}, colors = {}, binds = {}, extras = {} }
 local settingsDirty = false
 local function loadSettings()
 	if type(readfile) ~= "function" or type(isfile) ~= "function" then return end
@@ -72,6 +67,7 @@ local function loadSettings()
 		savedSettings.features = savedSettings.features or {}
 		savedSettings.floats = savedSettings.floats or {}
 		savedSettings.colors = savedSettings.colors or {}
+		savedSettings.binds = savedSettings.binds or {}
 		savedSettings.extras = savedSettings.extras or {}
 	end
 end
@@ -202,16 +198,17 @@ end
 --------------------------------------------------------------------
 local Vis = { Enabled = false, Apply = nil }          -- Korblox + Headless
 local PreviewAPI = { Refresh = nil }                  -- character preview on the right
-local Chams = {                                       -- ESP (all state lives in this ONE table)
-	Enabled = false,
-	HideSkin = false,
-	Rainbow = false,
-	Color = Color3.fromRGB(168, 85, 247),
-	Transparency = 0.45,
-	Page = nil,        -- ESP page frame (filled by the UI block)
-	SetEnabled = nil,  -- filled by the engine block
-	SetHideSkin = nil, -- filled by the engine block
-}
+local espSaved = type(savedSettings.extras.esp) == "table" and savedSettings.extras.esp or {}
+savedSettings.extras.esp = espSaved
+local ESP = { Page = nil, Enabled = espSaved.enabled == true, ColorMode = espSaved.colorMode or "visibility",
+	Color = dataToColor(savedSettings.colors.esp, Color3.fromRGB(0, 255, 0)), Fullbright = espSaved.fullbright == true,
+	FixedTime = espSaved.fixedTime == true, Time = tonumber(espSaved.time) or 12 }
+ESP.Save = function()
+	espSaved.enabled, espSaved.colorMode, espSaved.fullbright = ESP.Enabled, ESP.ColorMode, ESP.Fullbright
+	espSaved.fixedTime, espSaved.time = ESP.FixedTime, ESP.Time
+	savedSettings.colors.esp = colorToData(ESP.Color)
+	saveSettings()
+end
 local Aim = { Page = nil, HandleInput = nil }          -- Aim UI + hold-to-aim input bridge
 --------------------------------------------------------------------
 -- Fader: smooth transparency of a whole GUI tree without CanvasGroup
@@ -1915,6 +1912,11 @@ local function createFeature(cfg)
 	local TEXT_X = compact and 18 or (14 + ICON_TILE + 12)
 	local sameIcon = (cfg.offImg == cfg.onImg)
 	local F = { Name = cfg.name, Enabled = false, Bind = nil, ShowFloat = false }
+	local savedBind = savedSettings.binds[F.Name]
+	if type(savedBind) == "table" then
+		if savedBind.kind == "Key" and Enum.KeyCode[savedBind.name] then F.Bind = { Kind = "Key", Key = Enum.KeyCode[savedBind.name] }
+		elseif savedBind.kind == "Mouse" and Enum.UserInputType[savedBind.name] then F.Bind = { Kind = "Mouse", Type = Enum.UserInputType[savedBind.name] } end
+	end
 	F.RefreshBind = function() end
 	local cardH = compact and CARD_H_COMPACT or (simple and CARD_H_SIMPLE or CARD_H)
 	local card = glassPanel(cfg.parent or featScroll, UDim2.fromOffset(14, cfg.y), UDim2.new(1, -28, 0, cardH), 14, 0.88)
@@ -2132,7 +2134,7 @@ end
 --------------------------------------------------------------------
 -- FLY  (WASD / joystick only: you fly where the camera looks)
 --------------------------------------------------------------------
-local Fly = { Enabled = false, Speed = 60 }
+local Fly = { Enabled = false, Speed = math.clamp(tonumber(savedSettings.extras.flySpeed) or 60, 10, 300) }
 local SPEED_MIN, SPEED_MAX = 10, 300
 local flyStop
 do
@@ -2294,6 +2296,8 @@ do
 		idleColor = Color3.fromRGB(205, 209, 219),
 		onChange = function(v)
 			Fly.Speed = v
+			savedSettings.extras.flySpeed = v
+			saveSettings()
 		end,
 	})
 	local function setBtn(text, pos, w, anchor, cb)
@@ -2655,389 +2659,6 @@ do
 	visScroll.CanvasSize = UDim2.new(0, 0, 0, VIS_Y + CARD_H_SIMPLE + 44)
 end
 --------------------------------------------------------------------
--- ESP ENGINE  (event-driven BoxHandleAdornment, NOT Highlight)
---   * every player + NPC, no distance / count limits, local player excluded
---   * one cached box per R6/R15 body part; accessories/tools are never boxed
---   * one 30 Hz maintenance pass instead of RenderStepped+Heartbeat+Stepped
---   * character/part events replace per-frame GetPlayers/GetChildren calls
---   * Hide Skin scans a model once, then maintains only cached instances
---------------------------------------------------------------------
-do
-	local PARTS = {
-		Head = true,
-		Torso = true, ["Left Arm"] = true, ["Right Arm"] = true,
-		["Left Leg"] = true, ["Right Leg"] = true,
-		UpperTorso = true, LowerTorso = true,
-		LeftUpperArm = true, LeftLowerArm = true, LeftHand = true,
-		RightUpperArm = true, RightLowerArm = true, RightHand = true,
-		LeftUpperLeg = true, LeftLowerLeg = true, LeftFoot = true,
-		RightUpperLeg = true, RightLowerLeg = true, RightFoot = true,
-	}
-	local entities = {}
-	local folder = nil
-	local alive = true
-	local lastRun = 0
-	local lastColor, lastTransparency = nil, nil
-	local scanRunning = false
-	local function active()
-		return Chams.Enabled or Chams.HideSkin
-	end
-	local function makeFolder()
-		if folder then pcall(function() folder:Destroy() end) end
-		local f = Instance.new("Folder")
-		f.Name = "psy_chams"
-		local targets = {
-			function() return game:GetService("CoreGui") end,
-			function() return gethui and gethui() end,
-			function() return workspace.CurrentCamera end,
-			function() return workspace end,
-		}
-		for _, get in ipairs(targets) do
-			local ok, parent = pcall(get)
-			if ok and parent then
-				local okParent = pcall(function() f.Parent = parent end)
-				if okParent and f.Parent == parent then break end
-			end
-		end
-		folder = f
-		return f
-	end
-	local function destroyBox(box)
-		if box then pcall(function() box:Destroy() end) end
-	end
-	local function clearBoxes(e)
-		for part, box in pairs(e.boxes) do
-			destroyBox(box)
-			e.boxes[part] = nil
-		end
-		table.clear(e.seen)
-	end
-	----------------------------------------------------------------
-	-- Hide Skin: one full scan + DescendantAdded; no repeated GetDescendants.
-	----------------------------------------------------------------
-	local function hideInst(e, d)
-		local skin = e.skin
-		if not skin then return end
-		if d:IsA("BasePart") then
-			if skin.parts[d] == nil then skin.parts[d] = d.LocalTransparencyModifier end
-			if d.LocalTransparencyModifier ~= 1 then d.LocalTransparencyModifier = 1 end
-		elseif d:IsA("Decal") or d:IsA("Texture") then
-			if skin.decals[d] == nil then skin.decals[d] = d.Transparency end
-			if d.Transparency ~= 1 then d.Transparency = 1 end
-		end
-	end
-	local function restoreSkin(e)
-		if e.skinConn then
-			pcall(function() e.skinConn:Disconnect() end)
-			e.skinConn = nil
-		end
-		local skin = e.skin
-		if not skin then return end
-		e.skin = nil
-		for part, value in pairs(skin.parts) do
-			if part.Parent then pcall(function() part.LocalTransparencyModifier = value end) end
-		end
-		for decal, value in pairs(skin.decals) do
-			if decal.Parent then pcall(function() decal.Transparency = value end) end
-		end
-	end
-	local function startSkin(e)
-		if e.skin or not e.model.Parent then return end
-		e.skin = { parts = {}, decals = {} }
-		e.nextSkin = os.clock() + 1
-		for _, d in ipairs(e.model:GetDescendants()) do hideInst(e, d) end
-		e.skinConn = e.model.DescendantAdded:Connect(function(d)
-			if e.skin then pcall(hideInst, e, d) end
-		end)
-	end
-	local function enforceSkin(e, now)
-		if not e.skin or now < e.nextSkin then return end
-		e.nextSkin = now + 1
-		for part in pairs(e.skin.parts) do
-			if part.Parent and part.LocalTransparencyModifier ~= 1 then part.LocalTransparencyModifier = 1 end
-		end
-		for decal in pairs(e.skin.decals) do
-			if decal.Parent and decal.Transparency ~= 1 then decal.Transparency = 1 end
-		end
-	end
-	----------------------------------------------------------------
-	-- Entity lifecycle and direct-child body-part cache.
-	----------------------------------------------------------------
-	local untrack
-	local function isMe(model)
-		if model == LocalPlayer.Character then return true end
-		local ok, player = pcall(function() return Players:GetPlayerFromCharacter(model) end)
-		return ok and player == LocalPlayer
-	end
-	local function refreshParts(e)
-		table.clear(e.parts)
-		for _, part in ipairs(e.model:GetChildren()) do
-			if part:IsA("BasePart") and PARTS[part.Name] then
-				table.insert(e.parts, {
-					part = part,
-					mesh = part.Name == "Head" and part:FindFirstChildOfClass("SpecialMesh") or nil,
-				})
-			end
-		end
-		e.dirty = true
-	end
-	local function track(model, humanoid)
-		if entities[model] or not model or not model:IsA("Model") or isMe(model) then return end
-		humanoid = humanoid or model:FindFirstChildOfClass("Humanoid")
-		if not humanoid then return end
-		local e = {
-			model = model, hum = humanoid, boxes = {}, seen = {}, parts = {},
-			stamp = 0, dirty = true, dead = false, nextShape = 0, nextSkin = 0,
-			conns = {},
-		}
-		entities[model] = e
-		local function connect(signal, fn)
-			table.insert(e.conns, signal:Connect(fn))
-		end
-		connect(model.AncestryChanged, function(_, parent)
-			if not parent or not model:IsDescendantOf(workspace) then untrack(model) end
-		end)
-		connect(model.ChildAdded, function(d)
-			if d:IsA("Humanoid") then
-				e.hum, e.dead, e.dirty = d, false, true
-			elseif d:IsA("BasePart") and PARTS[d.Name] then
-				refreshParts(e)
-			end
-		end)
-		connect(model.ChildRemoved, function(d)
-			if d == e.hum then
-				e.hum = nil
-				clearBoxes(e)
-				restoreSkin(e)
-			elseif d:IsA("BasePart") and PARTS[d.Name] then
-				refreshParts(e)
-			end
-		end)
-		refreshParts(e)
-	end
-	untrack = function(model)
-		local e = entities[model]
-		if not e then return end
-		entities[model] = nil
-		restoreSkin(e)
-		clearBoxes(e)
-		for _, connection in ipairs(e.conns) do pcall(function() connection:Disconnect() end) end
-		table.clear(e.conns)
-	end
-	----------------------------------------------------------------
-	-- Boxes. Adornee follows movement natively; maintenance only repairs
-	-- structure, size, color and transparency when something changed.
-	----------------------------------------------------------------
-	local function boxSize(part, mesh)
-		local size = part.Size
-		if part.Name ~= "Head" then return size end
-		local sy, sz = size.Y, size.Z
-		if mesh and mesh.Parent == part then
-			sy, sz = sy * mesh.Scale.Y, sz * mesh.Scale.Z
-		end
-		local side = math.max(sy, sz)
-		return Vector3.new(side, side, side)
-	end
-	local function makeBox(part, mesh, color, transparency)
-		local box = Instance.new("BoxHandleAdornment")
-		box.Name = "psy_cham"
-		box.AlwaysOnTop = true
-		box.ZIndex = 10
-		box.Adornee = part
-		box.Size = boxSize(part, mesh)
-		box.Color3 = color
-		box.Transparency = transparency
-		box.Parent = folder
-		return box
-	end
-	local function stepBoxes(e, color, transparency)
-		e.stamp += 1
-		for _, entry in ipairs(e.parts) do
-			local part, mesh = entry.part, entry.mesh
-			if part.Name == "Head" and (not mesh or mesh.Parent ~= part) then
-				mesh = part:FindFirstChildOfClass("SpecialMesh")
-				entry.mesh = mesh
-			end
-			if part.Parent == e.model then
-				e.seen[part] = e.stamp
-				local box = e.boxes[part]
-				if not box or box.Parent ~= folder then
-					destroyBox(box)
-					e.boxes[part] = makeBox(part, mesh, color, transparency)
-				else
-					local size = boxSize(part, mesh)
-					if box.Adornee ~= part then box.Adornee = part end
-					if box.Size ~= size then box.Size = size end
-					if box.Color3 ~= color then box.Color3 = color end
-					if box.Transparency ~= transparency then box.Transparency = transparency end
-				end
-			end
-		end
-		for part, box in pairs(e.boxes) do
-			if e.seen[part] ~= e.stamp or part.Parent ~= e.model then
-				destroyBox(box)
-				e.boxes[part], e.seen[part] = nil, nil
-			end
-		end
-	end
-	local function stepEntity(e, color, transparency, styleChanged, now)
-		local model = e.model
-		if not model.Parent or model == LocalPlayer.Character then
-			untrack(model)
-			return
-		end
-		local humanoid = e.hum
-		if not humanoid or humanoid.Parent ~= model then
-			humanoid = model:FindFirstChildOfClass("Humanoid")
-			e.hum = humanoid
-		end
-		if not humanoid or humanoid.Health <= 0 then
-			if not e.dead then
-				e.dead = true
-				clearBoxes(e)
-				restoreSkin(e)
-			end
-			return
-		elseif e.dead then
-			e.dead, e.dirty = false, true
-		end
-		if Chams.HideSkin then
-			startSkin(e)
-			enforceSkin(e, now)
-		elseif e.skin then
-			restoreSkin(e)
-		end
-		if Chams.Enabled then
-			if e.dirty or styleChanged or Chams.Rainbow or now >= e.nextShape then
-				stepBoxes(e, color, transparency)
-				e.nextShape = now + 0.5
-				e.dirty = false
-			end
-		elseif next(e.boxes) ~= nil then
-			clearBoxes(e)
-		end
-	end
-	local function pass()
-		if not active() then return end
-		if not folder or not folder.Parent then
-			makeFolder()
-			for _, e in pairs(entities) do
-				clearBoxes(e)
-				e.dirty = true
-			end
-		end
-		local now = os.clock()
-		local color = Chams.Rainbow and Color3.fromHSV((now * 0.35) % 1, 1, 1) or Chams.Color
-		local transparency = Chams.Transparency
-		local styleChanged = color ~= lastColor or transparency ~= lastTransparency
-		lastColor, lastTransparency = color, transparency
-		for model, e in pairs(entities) do
-			local ok = pcall(stepEntity, e, color, transparency, styleChanged, now)
-			if not ok and entities[model] then
-				e.dirty = true
-			end
-		end
-	end
-	bind(RunService.Heartbeat, function()
-		local now = os.clock()
-		if now - lastRun < 1 / 30 then return end
-		lastRun = now
-		pcall(pass)
-	end)
-	----------------------------------------------------------------
-	-- Event discovery + one chunked scan when activated. No per-frame player
-	-- sweep and no periodic full-world scan.
-	----------------------------------------------------------------
-	local function trackPlayers()
-		for _, player in ipairs(Players:GetPlayers()) do
-			if player ~= LocalPlayer then
-				local char = player.Character
-				if char and char.Parent and not entities[char] then track(char) end
-			end
-		end
-	end
-	local function requestScan()
-		if scanRunning then return end
-		scanRunning = true
-		task.spawn(function()
-			pcall(function()
-				if not alive or not active() then return end
-				trackPlayers()
-				local list = workspace:GetDescendants()
-				for i, d in ipairs(list) do
-					if not alive or not active() then break end
-					if d:IsA("Humanoid") then
-						local model = d.Parent
-						if model and model:IsA("Model") and not entities[model] then track(model, d) end
-					end
-					if i % 3000 == 0 then RunService.Heartbeat:Wait() end
-				end
-			end)
-			scanRunning = false
-		end)
-	end
-	bind(workspace.DescendantAdded, function(d)
-		if active() and d:IsA("Humanoid") then
-			local model = d.Parent
-			if model and model:IsA("Model") then pcall(track, model, d) end
-		end
-	end)
-	local function hookPlayer(player)
-		if player == LocalPlayer then return end
-		bind(player.CharacterAdded, function(char)
-			task.spawn(function()
-				char:WaitForChild("Humanoid", 15)
-				if active() and char.Parent then pcall(track, char) end
-			end)
-		end)
-		if active() and player.Character then pcall(track, player.Character) end
-	end
-	for _, player in ipairs(Players:GetPlayers()) do hookPlayer(player) end
-	bind(Players.PlayerAdded, hookPlayer)
-	bind(Players.PlayerRemoving, function(player)
-		if player.Character then untrack(player.Character) end
-	end)
-	bind(LocalPlayer.CharacterAdded, function(char) untrack(char) end)
-	local function stopWhenInactive()
-		if active() then return end
-		for model in pairs(entities) do untrack(model) end
-		if folder then pcall(function() folder:Destroy() end) end
-		folder = nil
-		lastColor, lastTransparency = nil, nil
-	end
-	Chams.SetEnabled = function(v)
-		local wasActive = active()
-		Chams.Enabled = v
-		if v then
-			trackPlayers()
-			if not wasActive then requestScan() end
-			pcall(pass)
-		else
-			for _, e in pairs(entities) do clearBoxes(e) end
-			stopWhenInactive()
-		end
-	end
-	Chams.SetHideSkin = function(v)
-		local wasActive = active()
-		Chams.HideSkin = v
-		if v then
-			trackPlayers()
-			if not wasActive then requestScan() end
-			pcall(pass)
-		else
-			for _, e in pairs(entities) do restoreSkin(e) end
-			stopWhenInactive()
-		end
-	end
-	table.insert(cleanups, function()
-		alive = false
-		Chams.Enabled, Chams.HideSkin = false, false
-		for model in pairs(entities) do pcall(untrack, model) end
-		if folder then pcall(function() folder:Destroy() end) end
-		folder = nil
-	end)
-end
---------------------------------------------------------------------
 -- ESP PAGE (UI): top sub tabs [ Chams | Esp | Visuals ]
 --------------------------------------------------------------------
 do
@@ -3049,7 +2670,10 @@ do
 		Visible = false,
 		Parent = content,
 	})
-	Chams.Page = page
+	ESP.Page = page
+	-- Canvas size is measured from the tallest child after the cards are
+	-- built (see refreshCanvases). Hard-coding it meant the last cards sat
+	-- below the canvas and simply could not be scrolled to.
 	local function mkScroll(name, canvasH)
 		return new("ScrollingFrame", {
 			Name = name,
@@ -3057,8 +2681,11 @@ do
 			Size = UDim2.new(1, 0, 1, -46),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
-			ScrollBarThickness = 2,
+			ScrollBarThickness = 3,
 			ScrollBarImageColor3 = WHITE,
+			ScrollBarImageTransparency = 0.4,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
 			CanvasSize = UDim2.new(0, 0, 0, canvasH),
 			Visible = false,
 			Parent = page,
@@ -3116,170 +2743,295 @@ do
 		Parent = page,
 	})
 	----------------------------------------------------------------
-	-- CHAMS sub page
+	-- ESP PAGE — intentionally EMPTY.
+	-- Every chams / box / ESP implementation was removed on request.
+	-- The tab, its sub-tabs and the scroll frames stay, so a finished
+	-- script can be dropped straight in here.
 	----------------------------------------------------------------
-	local cs = scrolls.Chams
-	-- ONE card: Chams + color + Rainbow + Fill transparency
-	do
-		local panel = glassPanel(cs, UDim2.fromOffset(14, 10), UDim2.new(1, -28, 0, 168), 14, 0.88)
+	-- A finished drop-in script can fill these in. They are kept as real
+	-- frames so external code can parent cards into them:
+	--   PsychedelicESP = { Chams = scrolls.Chams, Esp = scrolls.Esp, Visuals = scrolls.Visuals }
+	local function placeholder(scroll, title, note)
+		local r = glassPanel(scroll, UDim2.fromOffset(14, 10), UDim2.new(1, -28, 0, 96), 14, 0.88)
 		textLabel({
-			Text = "Chams",
+			Text = title,
 			Font = Enum.Font.GothamBold,
 			TextSize = 15,
 			TextColor3 = WHITE,
-			TextYAlignment = Enum.TextYAlignment.Center,
-			Position = UDim2.fromOffset(16, 16),
-			Size = UDim2.fromOffset(220, 22),
-			Parent = panel,
-		})
-		local mainSw
-		mainSw = makeSwitch(panel, UDim2.new(1, -14, 0, 15), Vector2.new(1, 0), false, function(v)
-			mainSw.Set(v)
-			Chams.SetEnabled(v)
-		end)
-		local curCol = Chams.Color
-		local swatch = new("TextButton", {
-			AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, -64, 0, 12),
-			Size = UDim2.fromOffset(28, 28),
-			BackgroundColor3 = curCol,
-			Text = "",
-			AutoButtonColor = false,
-			BorderSizePixel = 0,
-			Parent = panel,
-		}, { corner(nil, 8) })
-		stroke(swatch, 0.45, 1)
-		swatch.Activated:Connect(function()
-			play("Click")
-			openColorPopup(curCol, function(c)
-				curCol = c
-				swatch.BackgroundColor3 = c
-				Chams.Color = c
-			end)
-		end)
-		new("Frame", {
-			Position = UDim2.fromOffset(14, 50),
-			Size = UDim2.new(1, -28, 0, 1),
-			BackgroundColor3 = WHITE,
-			BackgroundTransparency = 0.9,
-			BorderSizePixel = 0,
-			Parent = panel,
-		})
-		-- Rainbow
-		textLabel({
-			Text = "Rainbow",
-			Font = Enum.Font.GothamMedium,
-			TextSize = 12,
-			TextColor3 = SUB,
-			TextYAlignment = Enum.TextYAlignment.Center,
-			Position = UDim2.fromOffset(16, 56),
-			Size = UDim2.fromOffset(120, 36),
-			Parent = panel,
-		})
-		local rainSw
-		rainSw = makeSwitch(panel, UDim2.new(1, -14, 0, 63), Vector2.new(1, 0), false, function(v)
-			rainSw.Set(v)
-			Chams.Rainbow = v
-		end)
-		-- Fill transparency
-		textLabel({
-			Text = "Fill transparency",
-			Font = Enum.Font.GothamMedium,
-			TextSize = 12,
-			TextColor3 = SUB,
-			Position = UDim2.fromOffset(16, 100),
-			Size = UDim2.fromOffset(160, 16),
-			Parent = panel,
-		})
-		local val = textLabel({
-			Text = "45%",
-			Font = Enum.Font.GothamBold,
-			TextSize = 12,
-			TextColor3 = SUB,
-			TextXAlignment = Enum.TextXAlignment.Right,
-			AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, -14, 0, 100),
-			Size = UDim2.fromOffset(60, 16),
-			Parent = panel,
-		})
-		makeSlider(panel, {
-			pos = UDim2.fromOffset(16, 126),
-			size = UDim2.new(1, -32, 0, 6),
-			min = 0,
-			max = 1,
-			step = 0.05,
-			value = Chams.Transparency,
-			label = val,
-			idleColor = SUB,
-			format = function(x)
-				return math.floor(x * 100 + 0.5) .. "%"
-			end,
-			onChange = function(x)
-				Chams.Transparency = x
-			end,
-		})
-	end
-	textLabel({
-		Text = "Players + NPCs with a Humanoid · dead are skipped · accessories, tools & weapons ignored",
-		Font = Enum.Font.Gotham,
-		TextSize = 10,
-		TextColor3 = Color3.fromRGB(100, 106, 118),
-		TextWrapped = true,
-		Position = UDim2.fromOffset(16, 190),
-		Size = UDim2.new(1, -32, 0, 28),
-		Parent = cs,
-	})
-	----------------------------------------------------------------
-	-- ESP sub page (placeholder for now)
-	----------------------------------------------------------------
-	do
-		local r = glassPanel(scrolls.Esp, UDim2.fromOffset(14, 10), UDim2.new(1, -28, 0, 70), 14, 0.88)
-		textLabel({
-			Text = "Esp",
-			Font = Enum.Font.GothamBold,
-			TextSize = 15,
-			TextColor3 = WHITE,
-			Position = UDim2.fromOffset(16, 12),
-			Size = UDim2.fromOffset(200, 20),
+			Position = UDim2.fromOffset(16, 14),
+			Size = UDim2.new(1, -32, 0, 20),
 			Parent = r,
 		})
 		textLabel({
-			Text = "Coming soon...",
+			Text = note,
 			Font = Enum.Font.Gotham,
 			TextSize = 11,
 			TextColor3 = SUB,
-			Position = UDim2.fromOffset(16, 36),
-			Size = UDim2.fromOffset(240, 16),
+			TextWrapped = true,
+			Position = UDim2.fromOffset(16, 40),
+			Size = UDim2.new(1, -32, 0, 44),
 			Parent = r,
 		})
 	end
-	----------------------------------------------------------------
-	-- VISUALS sub page: Hide Skin (only the chams boxes stay visible)
-	----------------------------------------------------------------
-	do
-		createFeature({
-			parent = scrolls.Visuals,
-			compact = true,
-			name = "Hide Skin",
-			y = 10,
-			offImg = ASSETS.TabESP,
-			onImg = ASSETS.TabESP,
-			onToggle = function(v)
-				Chams.SetHideSkin(v)
-			end,
-		})
-		textLabel({
-			Text = "Hides the real skin of players and NPCs, only the Chams boxes stay · turn Chams on to see them",
-			Font = Enum.Font.Gotham,
-			TextSize = 10,
-			TextColor3 = Color3.fromRGB(100, 106, 118),
-			TextWrapped = true,
-			Position = UDim2.fromOffset(16, 76),
-			Size = UDim2.new(1, -32, 0, 28),
-			Parent = scrolls.Visuals,
-		})
+	-- Chams / lighting controls. The engine below consumes this shared state.
+	local function controlCard(parent, y, height, title, note)
+		local panel = glassPanel(parent, UDim2.fromOffset(14, y), UDim2.new(1, -28, 0, height), 14, 0.88)
+		textLabel({ Text = title, Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = WHITE,
+			Position = UDim2.fromOffset(16, 10), Size = UDim2.new(1, -32, 0, 20), Parent = panel })
+		if note then textLabel({ Text = note, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = SUB,
+			TextWrapped = true, Position = UDim2.fromOffset(16, 32), Size = UDim2.new(1, -32, 0, 24), Parent = panel }) end
+		return panel
 	end
+	local function rowSwitch(parent, y, name, initial, callback)
+		textLabel({ Text = name, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = TEXT,
+			Position = UDim2.fromOffset(16, y), Size = UDim2.new(1, -78, 0, 28), Parent = parent })
+		local sw
+		sw = makeSwitch(parent, UDim2.new(1, -14, 0, y), Vector2.new(1, 0), initial, function(v)
+			sw.Set(v); callback(v)
+		end)
+		return sw
+	end
+	local chamPanel = controlCard(scrolls.Chams, 10, 116, "Player / NPC Chams", "Ближайшие цели — Highlight; остальные — боксы частей тела.")
+	rowSwitch(chamPanel, 62, "Включить Chams", ESP.Enabled, function(v) ESP.Enabled = v; ESP.Save() end)
+	local modePanel = controlCard(scrolls.Chams, 136, 204, "Цвет подсветки", "Выбор режима отключает Rainbow и другие режимы.")
+	local modes = { "Rainbow", "Visibility", "HP", "Static" }
+	local modeIndex = 2
+	for i, value in ipairs(modes) do if string.lower(value) == ESP.ColorMode then modeIndex = i end end
+	local modeButton = new("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 60),
+		Size = UDim2.fromOffset(142, 32), BackgroundColor3 = WHITE, BackgroundTransparency = 0.92,
+		Text = modes[modeIndex], Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = TEXT,
+		AutoButtonColor = false, BorderSizePixel = 0, Parent = modePanel }, { corner(nil, 9) })
+	stroke(modeButton, 0.7, 1)
+	modeButton.Activated:Connect(function()
+		modeIndex = modeIndex % #modes + 1
+		ESP.ColorMode = string.lower(modes[modeIndex])
+		modeButton.Text = modes[modeIndex]
+		ESP.Save()
+	end)
+	rowSwitch(modePanel, 108, "Статический цвет", false, function(v)
+		if v then ESP.ColorMode = "static"; ESP.Save() end
+	end)
+	local colorButton = new("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 150),
+		Size = UDim2.fromOffset(142, 30), BackgroundColor3 = ESP.Color, Text = "Выбрать цвет",
+		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = WHITE, AutoButtonColor = false,
+		BorderSizePixel = 0, Parent = modePanel }, { corner(nil, 9) })
+	colorButton.Activated:Connect(function()
+		openColorPopup(ESP.Color, function(c) ESP.Color = c; ESP.ColorMode = "static"; colorButton.BackgroundColor3 = c; ESP.Save() end)
+	end)
+	local lightPanel = controlCard(scrolls.Visuals, 10, 172, "Освещение", "Настройки применяются локально и повторно при изменении Lighting.")
+	rowSwitch(lightPanel, 58, "Fullbright", ESP.Fullbright, function(v) ESP.Fullbright = v; ESP.Save() end)
+	rowSwitch(lightPanel, 100, "Фиксированное время", ESP.FixedTime, function(v) ESP.FixedTime = v; ESP.Save() end)
+	local timeButton = new("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 134),
+		Size = UDim2.fromOffset(142, 28), BackgroundColor3 = WHITE, BackgroundTransparency = 0.92,
+		Text = string.format("Время: %02d:00", ESP.Time), Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = TEXT,
+		AutoButtonColor = false, BorderSizePixel = 0, Parent = lightPanel }, { corner(nil, 8) })
+	local selectedTime = 12
+	timeButton.Activated:Connect(function()
+		selectedTime = (selectedTime + 1) % 24
+		ESP.Time = selectedTime
+		timeButton.Text = string.format("Время: %02d:00", selectedTime)
+		ESP.Save()
+	end)
+	placeholder(scrolls.Esp, "ESP", "Сканирование персонажей и NPC включается вместе с Chams.")
+	-- hand the frames to the outside world so the replacement script can use
+	-- them without touching anything else in the UI
+	do
+		local okEnv, genv = pcall(function() return getgenv and getgenv() end)
+		if okEnv and type(genv) == "table" then
+			genv.PsychedelicESP = {
+				Page = page,
+				Chams = scrolls.Chams,
+				Esp = scrolls.Esp,
+				Visuals = scrolls.Visuals,
+				SetSub = setSub,
+			}
+		end
+	end
+	----------------------------------------------------------------
+	-- Canvas auto-fit. Cards are placed with absolute Y offsets, so the
+	-- canvas has to be at least as tall as the lowest child or the bottom
+	-- of a page can never be scrolled to.
+	----------------------------------------------------------------
+	local function canvasFor(scroll)
+		local tallest = 0
+		for _, child in ipairs(scroll:GetChildren()) do
+			if child:IsA("GuiObject") then
+				local bottom = child.Position.Y.Offset + child.Size.Y.Offset
+				if bottom > tallest then tallest = bottom end
+			end
+		end
+		return tallest
+	end
+	local function refreshCanvases()
+		for name, sc in pairs(scrolls) do
+			local h = canvasFor(sc) + 24
+			if h < 120 then h = 120 end
+			sc.CanvasSize = UDim2.new(0, 0, 0, h)
+		end
+	end
+	refreshCanvases()
+	task.defer(function() pcall(refreshCanvases) end)
+	task.delay(1, function() pcall(refreshCanvases) end)
 	setSub("Chams")
+end
+--------------------------------------------------------------------
+-- ESP CHAMS + resilient local lighting controls
+--------------------------------------------------------------------
+do
+	local targets, lastPass, hue = {}, 0, 0
+	local originalLight = { Brightness=Lighting.Brightness, ClockTime=Lighting.ClockTime, GlobalShadows=Lighting.GlobalShadows,
+		Ambient=Lighting.Ambient, OutdoorAmbient=Lighting.OutdoorAmbient }
+	local bodyNames = { Head=true, Torso=true, ["Left Arm"]=true, ["Right Arm"]=true, ["Left Leg"]=true, ["Right Leg"]=true,
+		UpperTorso=true, LowerTorso=true, LeftUpperArm=true, LeftLowerArm=true, LeftHand=true, RightUpperArm=true,
+		RightLowerArm=true, RightHand=true, LeftUpperLeg=true, LeftLowerLeg=true, LeftFoot=true, RightUpperLeg=true,
+		RightLowerLeg=true, RightFoot=true }
+	local function collectParts(model)
+		local parts, seen = {}, {}
+		for _, p in ipairs(model:GetDescendants()) do
+			if p:IsA("BasePart") and not p:FindFirstAncestorOfClass("Accessory")
+				and math.max(p.Size.X,p.Size.Y,p.Size.Z) <= 10 then
+				if bodyNames[p.Name] then seen[p]=true; table.insert(parts,p) end
+			end
+		end
+		if #parts == 0 then
+			for _, p in ipairs(model:GetDescendants()) do
+				if p:IsA("BasePart") and not p:FindFirstAncestorOfClass("Accessory")
+					and p.Name ~= "HumanoidRootPart" and math.max(p.Size.X,p.Size.Y,p.Size.Z) <= 10 then
+					table.insert(parts,p)
+				end
+			end
+		end
+		return parts
+	end
+	local function clearTarget(model)
+		local item = targets[model]; if not item then return end
+		pcall(function() item.h:Destroy() end)
+		for _, box in pairs(item.boxes) do pcall(function() box:Destroy() end) end
+		for _, entry in pairs(item.hidden) do pcall(function() entry.part.LocalTransparencyModifier = entry.value end) end
+		targets[model] = nil
+	end
+	local function syncParts(model, item)
+		local wanted, parts = {}, collectParts(model)
+		for _, part in ipairs(parts) do
+			wanted[part] = true
+			if not item.boxes[part] then
+				local box = Instance.new("BoxHandleAdornment")
+				box.Name="psy_chams_box"; box.Adornee=part; box.Size=part.Size; box.CFrame=CFrame.new()
+				box.AlwaysOnTop=true; box.ZIndex=10; box.Transparency=0.6; box.Visible=false; box.Parent=part
+				item.boxes[part]=box
+			end
+			if not item.hidden[part] then item.hidden[part]={part=part,value=part.LocalTransparencyModifier} end
+			local box=item.boxes[part]; box.Size=part.Size; box.Adornee=part
+		end
+		for part, box in pairs(item.boxes) do
+			if not wanted[part] or not part:IsDescendantOf(model) then
+				pcall(function() box:Destroy() end); item.boxes[part]=nil; item.hidden[part]=nil
+			end
+		end
+		item.parts=parts
+	end
+	local function register(model)
+		if not model:IsA("Model") or model == LocalPlayer.Character then return end
+		local hum = model:FindFirstChildOfClass("Humanoid"); if not hum then return end
+		local item=targets[model]
+		if item then
+			if item.h.Parent ~= model or item.h.Adornee ~= model then pcall(function() item.h:Destroy() end); item.h=Instance.new("Highlight"); item.h.Adornee=model; item.h.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop; item.h.FillTransparency=0.6; item.h.OutlineTransparency=0.15; item.h.Enabled=false; item.h.Parent=model end
+			item.hum=hum; syncParts(model,item); return
+		end
+		local high=Instance.new("Highlight"); high.Name="psy_chams_highlight"; high.Adornee=model; high.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop
+		high.FillTransparency=0.6; high.OutlineTransparency=0.15; high.Enabled=false; high.Parent=model
+		item={h=high,boxes={},hidden={},parts={},hum=hum}; targets[model]=item
+		syncParts(model,item)
+	end
+	local function scan()
+		for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character then pcall(register,p.Character) end end
+		for _, d in ipairs(workspace:GetDescendants()) do
+			if d:IsA("Humanoid") and d.Parent and d.Parent:IsA("Model") then pcall(register,d.Parent) end
+		end
+	end
+	local function lightApply()
+		if ESP.Fullbright then
+			Lighting.Brightness = 3; Lighting.ClockTime = ESP.FixedTime and (ESP.Time or 12) or Lighting.ClockTime
+			Lighting.GlobalShadows = false; Lighting.Ambient = Color3.new(1,1,1); Lighting.OutdoorAmbient = Color3.new(1,1,1)
+		elseif ESP.FixedTime then
+			Lighting.Brightness=originalLight.Brightness; Lighting.GlobalShadows=originalLight.GlobalShadows
+			Lighting.Ambient=originalLight.Ambient; Lighting.OutdoorAmbient=originalLight.OutdoorAmbient
+			Lighting.ClockTime = ESP.Time or 12
+		else
+			Lighting.Brightness=originalLight.Brightness; Lighting.GlobalShadows=originalLight.GlobalShadows
+			Lighting.Ambient=originalLight.Ambient; Lighting.OutdoorAmbient=originalLight.OutdoorAmbient
+			Lighting.ClockTime=originalLight.ClockTime
+		end
+	end
+	local visRay=RaycastParams.new(); visRay.FilterType=Enum.RaycastFilterType.Exclude; visRay.RespectCanCollide=false
+	local function partVisible(item, part, camera)
+		local filter={LocalPlayer.Character}
+		local origin=camera.CFrame.Position; local direction=part.Position-origin
+		for _=1,16 do
+			visRay.FilterDescendantsInstances=filter
+			local hit=workspace:Raycast(origin,direction,visRay)
+			if not hit then return false end
+			if hit.Instance:IsDescendantOf(item.h.Parent) then return true end
+			local model=hit.Instance:FindFirstAncestorOfClass("Model")
+			if model and model:FindFirstChildOfClass("Humanoid") then table.insert(filter,model)
+			else
+				local accessory=hit.Instance:FindFirstAncestorOfClass("Accessory")
+				if accessory then table.insert(filter,accessory) else return false end
+			end
+		end
+		return false
+	end
+	local function colorFor(item, camera)
+		if ESP.ColorMode == "rainbow" then return Color3.fromHSV(hue,1,1) end
+		if ESP.ColorMode == "hp" then
+			local ratio = math.clamp(item.hum.Health / math.max(item.hum.MaxHealth,1),0,1)
+			return Color3.fromHSV(ratio*0.33,1,1)
+		end
+		if ESP.ColorMode == "visibility" then
+			local visible, needed=0,math.min(2,#item.parts)
+			for _,part in ipairs(item.parts) do if partVisible(item,part,camera) then visible+=1; if visible>=needed then break end end end
+			return visible>=needed and Color3.fromRGB(0,255,0) or Color3.fromRGB(255,0,0)
+		end
+		return ESP.Color
+	end
+	local lastScan = 0
+	table.insert(ticks, function(now, dt)
+		if now-lastScan > 1 then lastScan=now; pcall(scan) end
+		if now-lastPass < 0.1 then return end
+		lastPass=now; hue=(hue+dt*0.45)%1
+		local cam=workspace.CurrentCamera; local my=LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		local ranked={}
+		for model,item in pairs(targets) do
+			if not model:IsDescendantOf(workspace) or not item.hum:IsDescendantOf(model) or item.hum.Health<=0 then clearTarget(model)
+			elseif ESP.Enabled and my and cam then
+				local root=model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso") or model.PrimaryPart
+				if root and root:IsA("BasePart") then syncParts(model,item); table.insert(ranked,{item=item,dist=(root.Position-my.Position).Magnitude}) end
+			end
+			if item and item.h and not ESP.Enabled then
+				item.h.Enabled=false
+				for _,b in pairs(item.boxes) do b.Visible=false end
+				for _,entry in pairs(item.hidden) do pcall(function() entry.part.LocalTransparencyModifier=entry.value end) end
+			end
+		end
+		table.sort(ranked,function(a,b) return a.dist<b.dist end)
+		for i,v in ipairs(ranked) do
+			local item=v.item; local c=colorFor(item,cam); local useHighlight=i<=31
+			item.h.Enabled=useHighlight; item.h.FillColor=c; item.h.OutlineColor=c
+			for _,b in pairs(item.boxes) do b.Visible=not useHighlight; b.Color3=c end
+			for _,entry in pairs(item.hidden) do
+				pcall(function() entry.part.LocalTransparencyModifier = (ESP.Enabled and not useHighlight) and 1 or entry.value end)
+			end
+		end
+		lightApply()
+	end)
+	local function lightingChanged() if ESP.Fullbright or ESP.FixedTime then task.defer(lightApply) end end
+	table.insert(conns, Lighting.Changed:Connect(lightingChanged))
+	table.insert(conns, Players.PlayerAdded:Connect(function(p) p.CharacterAdded:Connect(function(c) task.defer(register,c) end) end))
+	bind(workspace.DescendantAdded, function(d)
+		if d:IsA("Humanoid") and d.Parent and d.Parent:IsA("Model") then task.defer(register,d.Parent) end
+	end)
+	table.insert(cleanups, function() for m in pairs(targets) do clearTarget(m) end end)
+	pcall(scan)
 end
 --------------------------------------------------------------------
 -- AIM: fixed Hold + Mouse method, instant lock, target parts, prediction,
@@ -3322,6 +3074,8 @@ do
 	Aim.FOV = savedNumber(stored.fov, 150, 20, 600)
 	Aim.Prediction = savedNumber(stored.prediction, 0, 0, 200)
 	Aim.VisibleOnly = stored.visibleOnly ~= false
+	Aim.Speed = savedNumber(stored.speed, 100, 0, 100)
+	Aim.AutoAim = stored.autoAim ~= false
 	Aim.Bind = savedBind or Enum.UserInputType.MouseButton2
 	local moveMouse = mousemoverel
 	local aimAlive = true
@@ -3335,6 +3089,8 @@ do
 		stored.targetPart = Aim.TargetPart
 		stored.fov, stored.prediction = Aim.FOV, Aim.Prediction
 		stored.visibleOnly = Aim.VisibleOnly
+		stored.speed = Aim.Speed
+		stored.autoAim = Aim.AutoAim
 		stored.bind = Aim.Bind.Name
 		if savePending then return end
 		savePending = true
@@ -3355,7 +3111,7 @@ do
 	local scroll = new("ScrollingFrame", {
 		Name = "AimScroll", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
 		BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = WHITE,
-		CanvasSize = UDim2.new(0, 0, 0, 432), Parent = page,
+		CanvasSize = UDim2.new(0, 0, 0, 524), Parent = page,
 	})
 	local function makeCard(y, height, title, description)
 		local panel = glassPanel(scroll, UDim2.fromOffset(14, y), UDim2.new(1, -28, 0, height), 14, 0.88)
@@ -3481,25 +3237,36 @@ do
 		if clearTarget then clearTarget() end
 		persist()
 	end)
-	local tuningCard = makeCard(174, 218, "FOV & Targeting", "One target per hold · no target switching")
+	local tuningCard = makeCard(174, 332, "FOV & Targeting", "One target per hold · no target switching")
 	addSlider(tuningCard, 54, "FOV Radius", 20, 600, 5, Aim.FOV,
 		function(v) return string.format("%d px", v) end, function(v)
 			Aim.FOV = v
 			persist()
 		end)
-	addSlider(tuningCard, 108, "Prediction", 0, 200, 5, Aim.Prediction,
+	addSlider(tuningCard, 108, "Aim Speed", 0, 100, 1, Aim.Speed,
+		function(v) return string.format("%d%%", v) end, function(v)
+			Aim.Speed = v
+			persist()
+		end)
+	addSlider(tuningCard, 162, "Prediction", 0, 200, 5, Aim.Prediction,
 		function(v) return string.format("%d ms", v) end, function(v)
 			Aim.Prediction = v
 			persist()
 		end)
-	addToggleRow(tuningCard, 158, "Visible Check", Aim.VisibleOnly, function(v)
+	addToggleRow(tuningCard, 212, "Visible Check", Aim.VisibleOnly, function(v)
 		Aim.VisibleOnly = v
 		persist()
 	end)
+	addToggleRow(tuningCard, 262, "Автонаводка", Aim.AutoAim, function(v)
+		Aim.AutoAim = v
+		if clearTarget and not v then clearTarget() end
+		persist()
+		notify("Автонаводка: " .. (v and "ON · no keybind needed" or "OFF"))
+	end)
 	textLabel({
-		Text = "FOV circle + ticks + lock reticle: always ON",
+		Text = "FOV ring + ticks + lock reticle: always ON",
 		Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = GREEN,
-		TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(16, 196),
+		TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(16, 308),
 		Size = UDim2.new(1, -32, 0, 14), Parent = tuningCard,
 	})
 	local function refreshBind()
@@ -3544,12 +3311,13 @@ do
 	bind(UIS.InputEnded, function(input)
 		if input.UserInputType == Aim.Bind then
 			Aim.InputDown = false
-			if clearTarget then clearTarget() end
+			-- auto-aim keeps the lock without a held bind
+			if clearTarget and not Aim.AutoAim then clearTarget() end
 		end
 	end)
 	bind(UIS.WindowFocusReleased, function()
 		Aim.InputDown = false
-		if clearTarget then clearTarget() end
+		if clearTarget and not Aim.AutoAim then clearTarget() end
 	end)
 	table.insert(features, {
 		Name = "Aim", Bind = nil,
@@ -3560,129 +3328,172 @@ do
 		end,
 	})
 	----------------------------------------------------------------
-	-- Always-on FOV circle, dual rotating tick rings and lock reticle.
+	-- FOV ring (xvii.com look): gradient stroke + rotating 36-tick ring,
+	-- engage shrink + ping wave, breathing, color lerp to lock color,
+	-- lock reticle with spinning segmented border + center-to-target line.
+	-- Built inside an inner do-block so its ~25 locals go out of scope and
+	-- don't count toward the chunk's 200-local limit (kept in table Fov).
 	----------------------------------------------------------------
-	local fovRoot = new("Frame", {
-		Name = "AimFov", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 0),
-		BackgroundTransparency = 1, Visible = false, Parent = floatGui,
-	})
-	local baseCircle = new("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(200, 200), BackgroundColor3 = ACCENT,
-		BackgroundTransparency = 0.975, BorderSizePixel = 0, Parent = fovRoot,
-	}, { pill() })
-	local baseCircleStroke = stroke(baseCircle, 0.6, 1)
-	local circleScale = new("UIScale", { Parent = baseCircle })
-	local ringSegments = {}
-	local function makeRing(radius, count, length, thickness, transparency)
-		local ring = new("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(radius * 2, radius * 2), BackgroundTransparency = 1, Parent = fovRoot,
+	local Fov = {}
+	do
+		Fov.LOCK_COLOR = Color3.fromRGB(255, 140, 160)
+		Fov.fovRoot = new("Frame", {
+			Name = "AimFov", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 0),
+			BackgroundTransparency = 1, Visible = false, Parent = floatGui,
 		})
-		for i = 1, count do
-			local angle = (i - 1) / count * math.pi * 2
-			local segment = new("Frame", {
-				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.fromOffset(radius + math.cos(angle) * radius, radius + math.sin(angle) * radius),
-				Size = UDim2.fromOffset(length, thickness), Rotation = math.deg(angle) + 90,
-				BackgroundColor3 = ACCENT, BackgroundTransparency = transparency + (i % 3) * 0.1,
-				BorderSizePixel = 0, Parent = ring,
-			}, { pill() })
-			table.insert(ringSegments, segment)
+		-- main FOV ring: circular fill + gradient stroke
+		Fov.ring = new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(0, 0), BackgroundColor3 = WHITE,
+			BackgroundTransparency = 0.96, BorderSizePixel = 0, Visible = false, Parent = Fov.fovRoot,
+		}, { pill() })
+		Fov.ringStroke = stroke(Fov.ring, 0.1, 1.4, WHITE)
+		Fov.ringGrad = new("UIGradient", {
+			Transparency = seq({ 0, 0 }, { 0.35, 0.75 }, { 0.65, 0.75 }, { 1, 0 }),
+			Parent = Fov.ringStroke,
+		})
+		-- outer tick ring: 36 ticks, every 3rd is long (2x9), rest short (2x5)
+		Fov.TICKS = 36
+		Fov.tickHolder = new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, Visible = false, Parent = Fov.fovRoot,
+		})
+		Fov.ticks = {}
+		for i = 1, Fov.TICKS do
+			local long = i % 3 == 1
+			Fov.ticks[i] = new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(2, long and 9 or 5),
+				BackgroundColor3 = WHITE, BackgroundTransparency = long and 0.2 or 0.55,
+				BorderSizePixel = 0, Parent = Fov.tickHolder,
+			})
 		end
-		local scale = new("UIScale", { Parent = ring })
-		return ring, scale
-	end
-	local outerRing, outerScale = makeRing(100, 36, 11, 2, 0.08)
-	local innerRing, innerScale = makeRing(83, 18, 8, 2, 0.42)
-	local centerDot = new("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(4, 4), BackgroundColor3 = ACCENT,
-		BackgroundTransparency = 0.1, BorderSizePixel = 0, Parent = fovRoot,
-	}, { pill() })
-	local lockLine = new("Frame", {
-		Name = "AimLockLine", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 2),
-		BackgroundColor3 = GREEN, BackgroundTransparency = 0.42, BorderSizePixel = 0,
-		Visible = false, ZIndex = 5, Parent = floatGui,
-	})
-	local reticle = new("Frame", {
-		Name = "AimLockReticle", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(30, 30),
-		BackgroundTransparency = 1, Visible = false, ZIndex = 6, Parent = floatGui,
-	}, { pill() })
-	local reticleStroke = stroke(reticle, 0.08, 1.8, GREEN)
-	new("UIGradient", {
-		Rotation = 0, Transparency = seq({ 0, 0 }, { 0.24, 0 }, { 0.25, 1 }, { 0.49, 1 }, { 0.5, 0 }, { 0.74, 0 }, { 0.75, 1 }, { 1, 1 }),
-		Parent = reticleStroke,
-	})
-	local reticleDot = new("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(4, 4), BackgroundColor3 = GREEN, BorderSizePixel = 0,
-		ZIndex = 7, Parent = reticle,
-	}, { pill() })
-	local reticleScale = new("UIScale", { Parent = reticle })
-	local lockedVisual = false
-	local function paintLock(locked)
-		if lockedVisual == locked then return end
-		lockedVisual = locked
-		local color = locked and GREEN or ACCENT
-		baseCircle.BackgroundColor3 = color
-		baseCircleStroke.Color = color
-		for _, segment in ipairs(ringSegments) do segment.BackgroundColor3 = color end
-		centerDot.BackgroundColor3 = color
-		reticleStroke.Color = color
-		reticleDot.BackgroundColor3 = color
-		lockLine.BackgroundColor3 = color
+		Fov.layoutTicks = function(r)
+			for i, tk in ipairs(Fov.ticks) do
+				local a = (i - 1) / Fov.TICKS * math.pi * 2
+				tk.Position = UDim2.fromOffset(math.cos(a) * (r + 11), math.sin(a) * (r + 11))
+				tk.Rotation = math.deg(a) + 90
+			end
+		end
+		-- lock reticle: 28x28 ring + 4x4 center dot, segmented spinning stroke
+		Fov.reticle = new("Frame", {
+			Name = "AimLockReticle", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(28, 28),
+			BackgroundTransparency = 1, Visible = false, ZIndex = 6, Parent = floatGui,
+		}, { pill() })
+		Fov.rScale = new("UIScale", { Scale = 0, Parent = Fov.reticle })
+		new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(4, 4), BackgroundColor3 = Fov.LOCK_COLOR, BorderSizePixel = 0,
+			ZIndex = 7, Parent = Fov.reticle,
+		}, { pill() })
+		Fov.retStroke = stroke(Fov.reticle, 0.05, 1.8, Fov.LOCK_COLOR)
+		Fov.retGrad = new("UIGradient", {
+			Transparency = seq({ 0, 0 }, { 0.24, 0 }, { 0.25, 1 }, { 0.49, 1 }, { 0.5, 0 }, { 0.74, 0 }, { 0.75, 1 }, { 1, 1 }),
+			Parent = Fov.retStroke,
+		})
+		-- target line from FOV center to reticle
+		Fov.line = new("Frame", {
+			Name = "AimLockLine", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 1.5),
+			BackgroundColor3 = Fov.LOCK_COLOR, BackgroundTransparency = 0.45, BorderSizePixel = 0,
+			Visible = false, ZIndex = 5, Parent = floatGui,
+		})
+		new("UIGradient", {
+			Transparency = seq({ 0, 1 }, { 0.5, 0.2 }, { 1, 0 }),
+			Parent = Fov.line,
+		})
+		-- animated state values (tweened)
+		Fov.fovVis = new("NumberValue", { Value = 0 })
+		Fov.engage = new("NumberValue", { Value = 0 })
+		Fov.lockV  = new("NumberValue", { Value = 0 })
+		-- engage ping wave: expanding stroke ring, cleaned up after 0.8s
+		Fov.ping = function(R, center, col)
+			local pr = new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(center.X, center.Y),
+				Size = UDim2.fromOffset(R * 2, R * 2), BackgroundTransparency = 1, BorderSizePixel = 0,
+				ZIndex = 4, Parent = floatGui,
+			}, { pill() })
+			local pst = stroke(pr, 0.15, 2.2, col)
+			tween(pr, 0.65, { Size = UDim2.fromOffset(R * 2.45, R * 2.45) }, Enum.EasingStyle.Quint)
+			tween(pst, 0.65, { Transparency = 1 }, Enum.EasingStyle.Quint)
+			Debris:AddItem(pr, 0.8)
+		end
+		-- FOV runtime state
+		Fov.curR, Fov.lastTickR = Aim.FOV, -1
+		Fov.ringShown, Fov.reticleShown = false, false
+		Fov.reticlePos = Vector2.new(0, 0)
+		Fov.lastActive, Fov.lastLocked, Fov.lastTargetP = false, false, nil
 	end
 	----------------------------------------------------------------
-	-- Bottom floating target card: cached avatar + display/name + health.
+	-- Bottom floating target card (redesigned): lock strip, avatar,
+	-- identity, LOCKED pill, target part + distance, animated health bar.
 	----------------------------------------------------------------
-	local targetPanel = glassPanel(floatGui, UDim2.new(0.5, 0, 1, -18), UDim2.fromOffset(266, 78), 16, 0.82)
+	local targetPanel = glassPanel(floatGui, UDim2.new(0.5, 0, 1, -18), UDim2.fromOffset(308, 96), 16, 0.82)
 	targetPanel.Name = "AimTargetInfo"
 	targetPanel.AnchorPoint = Vector2.new(0.5, 1)
-	targetPanel.BackgroundTransparency = 0.16
+	targetPanel.BackgroundTransparency = 0.14
 	targetPanel.Visible = false
 	local targetScale = new("UIScale", { Parent = targetPanel })
+	local lockStrip = new("Frame", {
+		AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0),
+		Size = UDim2.fromOffset(4, 66), BackgroundColor3 = LOCK_COLOR,
+		BackgroundTransparency = 0.1, BorderSizePixel = 0, Parent = targetPanel,
+	}, { pill() })
 	local avatarFrame = new("Frame", {
-		Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(58, 58),
-		BackgroundColor3 = Color3.fromRGB(24, 25, 32), BorderSizePixel = 0, Parent = targetPanel,
-	}, { corner(nil, 13) })
+		Position = UDim2.fromOffset(18, 18), Size = UDim2.fromOffset(60, 60),
+		BackgroundColor3 = Color3.fromRGB(20, 21, 28), BorderSizePixel = 0, Parent = targetPanel,
+	}, { corner(nil, 14) })
+	stroke(avatarFrame, 0.5, 1, LOCK_COLOR)
 	local targetAvatar = new("ImageLabel", {
 		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
 		Image = "", ScaleType = Enum.ScaleType.Crop, Parent = avatarFrame,
-	}, { corner(nil, 13) })
+	}, { corner(nil, 14) })
 	local targetName = textLabel({
-		Text = "Target", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = WHITE,
-		TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(78, 9),
-		Size = UDim2.fromOffset(176, 20), Parent = targetPanel,
+		Text = "Target", Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = WHITE,
+		TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(88, 12),
+		Size = UDim2.fromOffset(140, 20), Parent = targetPanel,
 	})
 	local targetUser = textLabel({
-		Text = "", Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = SUB,
-		TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(78, 29),
-		Size = UDim2.fromOffset(100, 16), Parent = targetPanel,
+		Text = "", Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = SUB,
+		TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(88, 33),
+		Size = UDim2.fromOffset(140, 14), Parent = targetPanel,
 	})
-	local healthText = textLabel({
-		Text = "", Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = GREEN,
-		TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -12, 0, 29), Size = UDim2.fromOffset(82, 16), Parent = targetPanel,
+	local lockPill = new("Frame", {
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 12),
+		Size = UDim2.fromOffset(64, 18), BackgroundColor3 = LOCK_COLOR,
+		BackgroundTransparency = 0.5, BorderSizePixel = 0, Parent = targetPanel,
+	}, { corner(nil, 9) })
+	new("Frame", {
+		AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 7, 0.5, 0),
+		Size = UDim2.fromOffset(6, 6), BackgroundColor3 = WHITE, BorderSizePixel = 0, Parent = lockPill,
+	}, { pill() })
+	textLabel({
+		Text = "LOCKED", Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = WHITE,
+		TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -7, 0.5, 0), Size = UDim2.fromOffset(46, 12), Parent = lockPill,
 	})
 	local healthTrack = new("Frame", {
-		Position = UDim2.fromOffset(78, 55), Size = UDim2.fromOffset(176, 7),
-		BackgroundColor3 = Color3.fromRGB(45, 47, 57), BorderSizePixel = 0, Parent = targetPanel,
+		Position = UDim2.fromOffset(88, 56), Size = UDim2.new(1, -100, 0, 8),
+		BackgroundColor3 = Color3.fromRGB(40, 42, 52), BorderSizePixel = 0, Parent = targetPanel,
 	}, { pill() })
 	local healthFill = new("Frame", {
 		Size = UDim2.fromScale(1, 1), BackgroundColor3 = GREEN, BorderSizePixel = 0, Parent = healthTrack,
 	}, { pill() })
+	local healthText = textLabel({
+		Text = "", Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = WHITE,
+		Position = UDim2.fromOffset(88, 70), Size = UDim2.fromOffset(120, 14), Parent = targetPanel,
+	})
+	local infoText = textLabel({
+		Text = "", Font = Enum.Font.GothamMedium, TextSize = 10, TextColor3 = SUB,
+		TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -12, 0, 70), Size = UDim2.fromOffset(130, 14), Parent = targetPanel,
+	})
 	local thumbnails, thumbnailPending = {}, {}
 	local targetPlayer, targetChar, targetHumanoid, targetPart = nil, nil, nil, nil
-	local lockPulse, healthAccumulator = 0, 0
+	local healthAccumulator = 0
 	local lastHealth = -1
 	clearTarget = function()
 		targetPlayer, targetChar, targetHumanoid, targetPart = nil, nil, nil, nil
 		targetPanel.Visible = false
-		reticle.Visible = false
-		lockLine.Visible = false
 		lastHealth = -1
-		paintLock(false)
 	end
 	local function setTarget(player, char, humanoid, part)
 		if targetPlayer == player and targetChar == char and targetPart == part then
@@ -3690,26 +3501,23 @@ do
 			return
 		end
 		targetPlayer, targetChar, targetHumanoid, targetPart = player, char, humanoid, part
-		lockPulse = 1
 		lastHealth = -1
-		targetName.Text = player.DisplayName
-		targetUser.Text = "@" .. player.Name
-		targetAvatar.Image = thumbnails[player.UserId] or ""
+		local userId = player:IsA("Player") and player.UserId or nil
+		targetName.Text = player:IsA("Player") and player.DisplayName or player.Name
+		targetUser.Text = player:IsA("Player") and ("@" .. player.Name) or "NPC"
+		targetAvatar.Image = (userId and thumbnails[userId]) or ""
 		targetPanel.Visible = true
 		targetScale.Scale = 0.92
-		reticleScale.Scale = 1.65
 		tween(targetScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
-		tween(reticleScale, 0.35, { Scale = 1 }, Enum.EasingStyle.Back)
-		paintLock(true)
-		if not thumbnails[player.UserId] and not thumbnailPending[player.UserId] then
-			thumbnailPending[player.UserId] = true
+		if userId and not thumbnails[userId] and not thumbnailPending[userId] then
+			thumbnailPending[userId] = true
 			task.spawn(function()
 				local ok, image = pcall(function()
-					return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+					return Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
 				end)
-				thumbnailPending[player.UserId] = nil
+				thumbnailPending[userId] = nil
 				if ok and image then
-					thumbnails[player.UserId] = image
+					thumbnails[userId] = image
 					if targetPlayer == player then targetAvatar.Image = image end
 				end
 			end)
@@ -3727,6 +3535,8 @@ do
 			local viewport = camera.ViewportSize
 			return Vector2.new(viewport.X / 2, viewport.Y / 2)
 		end
+		-- GetMouseLocation is already in viewport coordinates, same space as
+		-- WorldToViewportPoint. Subtracting GuiInset shifted the FOV up/left.
 		return UIS:GetMouseLocation()
 	end
 	local rayParams = RaycastParams.new()
@@ -3740,24 +3550,38 @@ do
 		local origin = camera.CFrame.Position
 		return workspace:Raycast(origin, part.Position - origin, rayParams) == nil
 	end
-	local function validPlayer(player)
-		if player == LocalPlayer then return nil end
-		local char = player.Character
-		if not char then return nil end
+	local function validPlayer(target)
+		if target == LocalPlayer then return nil end
+		local char = target:IsA("Player") and target.Character or target
+		if not char or not char:IsA("Model") or not char:IsDescendantOf(workspace) then return nil end
+		if char == LocalPlayer.Character then return nil end
 		local humanoid = char:FindFirstChildOfClass("Humanoid")
 		if not humanoid or humanoid.Health <= 0 then return nil end
 		return char, humanoid
 	end
+	local npcCandidates, npcSet = {}, {}
+	local function addNPC(humanoid)
+		local model = humanoid.Parent
+		if not model or not model:IsA("Model") or npcSet[model] or Players:GetPlayerFromCharacter(model) then return end
+		if model ~= LocalPlayer.Character then npcSet[model] = true; table.insert(npcCandidates, model) end
+	end
+	for _, d in ipairs(workspace:GetDescendants()) do if d:IsA("Humanoid") then addNPC(d) end end
+	bind(workspace.DescendantAdded, function(d) if d:IsA("Humanoid") then addNPC(d) end end)
+	bind(workspace.DescendantRemoving, function(d)
+		if d:IsA("Humanoid") and d.Parent and npcSet[d.Parent] then npcSet[d.Parent] = nil end
+	end)
 	local function screenDistance(point, center)
 		local dx, dy = point.X - center.X, point.Y - center.Y
 		return math.sqrt(dx * dx + dy * dy)
 	end
 	local function findTarget(camera, center)
-		local bestPlayer, bestChar, bestHumanoid, bestPart = nil, nil, nil, nil
+		local bestTarget, bestChar, bestHumanoid, bestPart = nil, nil, nil, nil
 		local bestDistance = Aim.FOV
 		local mode = Aim.TargetPart
-		for _, player in ipairs(Players:GetPlayers()) do
-			local char, humanoid = validPlayer(player)
+		local candidates = Players:GetPlayers()
+		for _, model in ipairs(npcCandidates) do if npcSet[model] then table.insert(candidates, model) end end
+		for _, candidate in ipairs(candidates) do
+			local char, humanoid = validPlayer(candidate)
 			if char then
 				for _, name in ipairs(PARTS[mode] or PARTS.Head) do
 					local part = char:FindFirstChild(name)
@@ -3766,7 +3590,7 @@ do
 						if onScreen then
 							local distance = screenDistance(point, center)
 							if distance < bestDistance and (not Aim.VisibleOnly or isVisible(camera, part, char)) then
-								bestPlayer, bestChar, bestHumanoid, bestPart = player, char, humanoid, part
+								bestTarget, bestChar, bestHumanoid, bestPart = candidate, char, humanoid, part
 								bestDistance = distance
 							end
 						end
@@ -3775,7 +3599,7 @@ do
 				end
 			end
 		end
-		return bestPlayer, bestChar, bestHumanoid, bestPart
+		return bestTarget, bestChar, bestHumanoid, bestPart
 	end
 	local function stillValid(camera, center)
 		if not targetPlayer or not targetPart or not targetPart.Parent then return false end
@@ -3783,38 +3607,70 @@ do
 		if not char or char ~= targetChar or not targetPart:IsDescendantOf(char) then return false end
 		targetHumanoid = humanoid
 		local point, onScreen = camera:WorldToViewportPoint(targetPart.Position)
-		if not onScreen or screenDistance(point, center) > Aim.FOV * 1.5 then return false end
+		-- Keep the lock strictly inside the visible FOV circle; do not retain a
+		-- target in the 1.5x hysteresis area outside the actual reticle radius.
+		if not onScreen or screenDistance(point, center) > Aim.FOV then return false end
 		if Aim.VisibleOnly and not isVisible(camera, targetPart, char) then return false end
 		return true
 	end
 	local renderName = "Psychedelic_Aim_Render"
 	local mouseSupportWarned = false
 	local function updateAim(dt)
+		local time = os.clock()
+		-- disabled: gracefully fade the FOV / reticle out
 		if not Aim.Enabled then
-			fovRoot.Visible = false
+			if Fov.ringShown then
+				Fov.ringShown = false
+				tween(Fov.fovVis, 0.35, { Value = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+				task.delay(0.4, function()
+					if not Fov.ringShown then Fov.ring.Visible = false; Fov.tickHolder.Visible = false; Fov.fovRoot.Visible = false end
+				end)
+			end
+			if Fov.reticleShown then
+				Fov.reticleShown = false
+				tween(Fov.rScale, 0.25, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+				Fov.line.Visible = false
+				task.delay(0.27, function() if not Fov.reticleShown then Fov.reticle.Visible = false end end)
+			end
+			if Fov.lastLocked then
+				Fov.lastLocked = false
+				tween(Fov.lockV, 0.45, { Value = 0 }, Enum.EasingStyle.Quint)
+			end
+			if Fov.lastActive then
+				Fov.lastActive = false
+				tween(Fov.engage, 0.5, { Value = 0 }, Enum.EasingStyle.Quint)
+			end
 			if targetPlayer or targetPanel.Visible then clearTarget() end
 			return
 		end
 		local camera = workspace.CurrentCamera
 		if not camera then
-			fovRoot.Visible = false
-			clearTarget()
+			if targetPlayer or targetPanel.Visible then clearTarget() end
 			return
 		end
+		-- FOV/search is always centered on the cursor (or screen center when
+		-- the mouse is locked), never forced to screen center.
 		local center = getCenter(camera)
-		fovRoot.Position = UDim2.fromOffset(center.X, center.Y)
-		fovRoot.Visible = true
+		Fov.fovRoot.Position = UDim2.fromOffset(center.X, center.Y)
+		-- FOV appear (always visible while enabled)
+		if not Fov.ringShown then
+			Fov.ringShown = true
+			Fov.fovRoot.Visible = true
+			Fov.ring.Visible = true
+			tween(Fov.fovVis, 0.9, { Value = 1 }, Enum.EasingStyle.Back)
+		end
+		-- active = held bind OR auto-aim (no keybind needed, for mobile/video)
 		local down = UIS:IsMouseButtonPressed(Aim.Bind)
-		local active = not holder.Visible and not capturing and down
+		local active = not holder.Visible and not capturing and (down or Aim.AutoAim)
 		Aim.InputDown = active
-		if active and not moveMouse then
-			if not mouseSupportWarned then
-				mouseSupportWarned = true
-				warn("[Psychedelic Aim] mousemoverel is required for Mouse method")
-				notify("Aim: this executor does not support mousemoverel")
-			end
-			if targetPlayer then clearTarget() end
-		elseif active then
+		if active ~= Fov.lastActive then
+			Fov.lastActive = active
+			tween(Fov.engage, active and 0.35 or 0.5, { Value = active and 1 or 0 },
+				active and Enum.EasingStyle.Back or Enum.EasingStyle.Quint)
+			if active and Fov.ringShown then Fov.ping(Fov.curR * Fov.fovVis.Value, center, Fov.ringStroke.Color) end
+			if not active and targetPlayer then clearTarget() end
+		end
+		if active then
 			-- Sticky is automatic: never switch to a closer target while the
 			-- current one remains valid during this physical button hold.
 			if not stillValid(camera, center) then
@@ -3825,40 +3681,89 @@ do
 				local position = targetPart.Position
 				local prediction = Aim.Prediction / 1000
 				if prediction > 0 then position += targetPart.AssemblyLinearVelocity * prediction end
-				local point, onScreen = camera:WorldToViewportPoint(position)
-				if onScreen then
-					-- Instant Mouse method: no smoothing and no Camera.CFrame writes.
-					moveMouse(point.X - center.X, point.Y - center.Y)
+				-- Aim Speed: 100% = instant snap, lower = eased approach
+				-- (higher % locks/tracks the target faster).
+				local speed = (Aim.Speed or 100) / 100
+				local a = (speed >= 0.999) and 1 or (1 - math.exp(-dt * (3 + 70 * speed)))
+				-- Mouse method: move the cursor toward the target. Rotating the
+				-- camera CFrame directly fought the default camera and caused
+				-- chaotic snapping. Camera rotation is only used when the mouse
+				-- is locked to the center (cursor cannot be moved).
+				if UIS.MouseBehavior == Enum.MouseBehavior.LockCenter then
+					local camPos = camera.CFrame.Position
+					if (position - camPos).Magnitude > 0.1 then
+						camera.CFrame = camera.CFrame:Lerp(CFrame.lookAt(camPos, position), a)
+					end
+				elseif moveMouse then
+					local point, onScreen = camera:WorldToViewportPoint(position)
+					if onScreen then
+						moveMouse((point.X - center.X) * a, (point.Y - center.Y) * a)
+					end
+				elseif not mouseSupportWarned then
+					mouseSupportWarned = true
+					warn("[Psychedelic Aim] mousemoverel is required for Mouse method")
+					notify("Aim: this executor does not support mousemoverel")
+					if targetPlayer then clearTarget() end
 				end
 			end
 		elseif targetPlayer then
 			clearTarget()
 		end
+		-- lock state -> color lerp
 		local locked = targetPlayer ~= nil and targetPart ~= nil
-		paintLock(locked)
-		lockPulse = math.max(0, lockPulse - dt * 2.8)
-		local time = os.clock()
-		local pulse = locked and 1 + math.sin(time * 12) * 0.025 or 1 + math.sin(time * 3) * 0.01
-		local scale = Aim.FOV / 100 * pulse * (1 + lockPulse * 0.1)
-		circleScale.Scale = scale
-		outerScale.Scale = scale
-		innerScale.Scale = scale
-		outerRing.Rotation = (time * (locked and 100 or 22)) % 360
-		innerRing.Rotation = (-time * (locked and 140 or 35)) % 360
-		reticle.Rotation = (time * 220) % 360
+		if locked ~= Fov.lastLocked then
+			Fov.lastLocked = locked
+			tween(Fov.lockV, 0.45, { Value = locked and 1 or 0 }, Enum.EasingStyle.Quint)
+		end
+		if locked and targetPlayer ~= Fov.lastTargetP then
+			Fov.lastTargetP = targetPlayer
+			Fov.rScale.Scale = 1.9
+			tween(Fov.rScale, 0.55, { Scale = 1 }, Enum.EasingStyle.Back)
+		elseif not locked and Fov.lastTargetP ~= nil then
+			Fov.lastTargetP = nil
+		end
+		-- FOV ring draw (xvii.com)
+		Fov.curR = Fov.curR + (Aim.FOV - Fov.curR) * (1 - math.exp(-dt * 14))
+		local lk = Fov.lockV.Value
+		local R = Fov.curR * Fov.fovVis.Value * (1 - Fov.engage.Value * 0.035) * (1 + math.sin(time * 2.2) * 0.006)
+		local col = ACCENT:Lerp(Fov.LOCK_COLOR, lk)
+		Fov.ring.Size = UDim2.fromOffset(R * 2, R * 2)
+		Fov.ring.BackgroundColor3 = col
+		Fov.ring.BackgroundTransparency = 0.965 - lk * 0.035
+		Fov.ringStroke.Color = col
+		Fov.ringStroke.Thickness = 1.4 + lk * 1.1
+		Fov.ringGrad.Rotation = time * (100 + lk * 160)
+		local showTicks = Fov.ringShown
+		Fov.tickHolder.Visible = showTicks
+		if showTicks then
+			Fov.tickHolder.Rotation = time * (10 + lk * 70)
+			if math.abs(R - Fov.lastTickR) > 0.25 then Fov.layoutTicks(R); Fov.lastTickR = R end
+			for _, tk in ipairs(Fov.ticks) do tk.BackgroundColor3 = col end
+		end
+		-- lock reticle + center-to-target line
 		if locked then
 			local point = camera:WorldToViewportPoint(targetPart.Position)
-			reticle.Visible = true
-			lockLine.Visible = true
-			reticle.Position = UDim2.fromOffset(point.X, point.Y)
-			local dx, dy = point.X - center.X, point.Y - center.Y
-			lockLine.Position = UDim2.fromOffset(center.X + dx / 2, center.Y + dy / 2)
-			lockLine.Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy), 2)
-			lockLine.Rotation = math.deg(math.atan2(dy, dx))
-		else
-			reticle.Visible = false
-			lockLine.Visible = false
+			local vec = Vector2.new(point.X, point.Y)
+			if not Fov.reticleShown then
+				Fov.reticleShown = true
+				Fov.reticle.Visible = true
+				Fov.line.Visible = true
+				Fov.reticlePos = vec
+			end
+			Fov.reticlePos = Fov.reticlePos:Lerp(vec, 1 - math.exp(-dt * 28))
+			Fov.reticle.Position = UDim2.fromOffset(Fov.reticlePos.X, Fov.reticlePos.Y)
+			local d = Fov.reticlePos - center
+			Fov.line.Position = UDim2.fromOffset(center.X + d.X / 2, center.Y + d.Y / 2)
+			Fov.line.Size = UDim2.fromOffset(d.Magnitude, 1.5)
+			Fov.line.Rotation = math.deg(math.atan2(d.Y, d.X))
+			Fov.retGrad.Rotation = time * 220
+		elseif Fov.reticleShown then
+			Fov.reticleShown = false
+			tween(Fov.rScale, 0.25, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+			Fov.line.Visible = false
+			task.delay(0.27, function() if not Fov.reticleShown then Fov.reticle.Visible = false end end)
 		end
+		-- target info panel + health
 		targetPanel.Visible = locked
 		if locked then
 			healthAccumulator += dt
@@ -3876,6 +3781,8 @@ do
 					healthFill.Size = UDim2.fromScale(fraction, 1)
 				end
 			end
+			local dist = (targetPart.Position - camera.CFrame.Position).Magnitude
+			infoText.Text = string.format("%s · %d st", string.upper(Aim.TargetPart), math.floor(dist + 0.5))
 		end
 	end
 	RunService:BindToRenderStep(renderName, Enum.RenderPriority.Camera.Value + 1, function(dt)
@@ -3886,7 +3793,14 @@ do
 		Aim.Enabled, Aim.InputDown = false, false
 		aimSwitch.Set(false)
 		clearTarget()
-		fovRoot.Visible = false
+		Fov.ringShown, Fov.reticleShown = false, false
+		Fov.ring.Visible = false
+		Fov.tickHolder.Visible = false
+		Fov.reticle.Visible = false
+		Fov.line.Visible = false
+		Fov.fovRoot.Visible = false
+		Fov.fovVis.Value, Fov.engage.Value, Fov.lockV.Value = 0, 0, 0
+		Fov.rScale.Scale = 0
 		persist()
 		warn("[Psychedelic Aim MOUSE-1] disabled after render error: " .. tostring(err))
 		notify("Aim stopped after an error · enable it to retry")
@@ -3897,7 +3811,12 @@ do
 		Aim.Enabled, Aim.InputDown = false, false
 		Aim.HandleInput = nil
 		RunService:UnbindFromRenderStep(renderName)
-		fovRoot.Visible = false
+		Fov.ringShown, Fov.reticleShown = false, false
+		Fov.ring.Visible = false
+		Fov.tickHolder.Visible = false
+		Fov.reticle.Visible = false
+		Fov.line.Visible = false
+		Fov.fovRoot.Visible = false
 		clearTarget()
 		targetPanel.Visible = false
 		if savePending then saveSettings() end
@@ -4580,6 +4499,350 @@ do
 	end)
 
 	----------------------------------------------------------------
+	-- GRAYSCALE WORLD
+	-- Desaturate every part / decal / texture in workspace EXCEPT player
+	-- characters and the sky. Lighting (where the Sky lives) is never touched,
+	-- so the skybox and any color-correction stay fully colored.
+	----------------------------------------------------------------
+	local GW = { Enabled = false, Strength = 1.0, saved = {}, conn = nil }
+	local Shader = { Enabled = false, color = nil, bloom = nil, rays = nil, originalSpecular = Lighting.EnvironmentSpecularScale }
+	local updateColorFx
+	local function ensureShaderEffects()
+		if not Shader.color or not Shader.color.Parent then
+			Shader.color=Instance.new("ColorCorrectionEffect"); Shader.color.Name="psy_shader_color"; Shader.color.Parent=Lighting
+			Shader.bloom=Instance.new("BloomEffect"); Shader.bloom.Name="psy_shader_bloom"; Shader.bloom.Intensity=0.22; Shader.bloom.Size=20; Shader.bloom.Threshold=1.15; Shader.bloom.Parent=Lighting
+			Shader.rays=Instance.new("SunRaysEffect"); Shader.rays.Name="psy_shader_rays"; Shader.rays.Intensity=0.07; Shader.rays.Spread=0.8; Shader.rays.Parent=Lighting
+		end
+		Shader.color.Enabled=Shader.Enabled; Shader.bloom.Enabled=Shader.Enabled; Shader.rays.Enabled=Shader.Enabled
+		Shader.color.Saturation=0.18; Shader.color.Contrast=0.12; Shader.color.Brightness=0.015
+		if Shader.Enabled then Lighting.EnvironmentSpecularScale=math.max(Shader.originalSpecular,0.75)
+		else Lighting.EnvironmentSpecularScale=Shader.originalSpecular end
+	end
+	updateColorFx=function()
+		-- Grayscale is intentionally per-instance only: a global
+		-- ColorCorrectionEffect would also desaturate the sky and players.
+		local legacy = Lighting:FindFirstChild("psy_grayscale_color")
+		if legacy then pcall(function() legacy:Destroy() end) end
+		ensureShaderEffects()
+	end
+	local function gwGray(c)
+		local g = c.R * 0.299 + c.G * 0.587 + c.B * 0.114
+		return Color3.new(g, g, g)
+	end
+	-- true if d belongs to (any) player's character -> keep colored
+	local function gwIsChar(d)
+		local node = d
+		while node do
+			if node == LocalPlayer.Character then return true end
+			local ok, pl = pcall(function() return Players:GetPlayerFromCharacter(node) end)
+			if ok and pl then return true end
+			node = node.Parent
+		end
+		return false
+	end
+	local function gwApply(d, strength)
+		if d:IsA("Terrain") then return end
+		if d:IsA("BasePart") then
+			if gwIsChar(d) then return end
+			if GW.saved[d] == nil then GW.saved[d] = { Color = d.Color, part = true } end
+			local o = GW.saved[d].Color
+			d.Color = o:Lerp(gwGray(o), strength)
+		elseif d:IsA("Decal") or d:IsA("Texture") then
+			if gwIsChar(d) then return end
+			if GW.saved[d] == nil then GW.saved[d] = { Color = d.Color3, decal = true } end
+			local o = GW.saved[d].Color
+			d.Color3 = o:Lerp(gwGray(o), strength)
+		end
+	end
+	local function gwScan(strength)
+		local list = workspace:GetDescendants()
+		for _, d in ipairs(list) do pcall(gwApply, d, strength) end
+	end
+	local function gwRecompute()
+		for d, s in pairs(GW.saved) do
+			if d.Parent then
+				pcall(function()
+					local g = gwGray(s.Color)
+					if s.part then d.Color = s.Color:Lerp(g, GW.Strength)
+						elseif s.decal then d.Color3 = s.Color:Lerp(g, GW.Strength) end
+				end)
+			end
+		end
+		if updateColorFx then updateColorFx() end
+	end
+	local function gwSet(on)
+		if on then
+			gwScan(GW.Strength)
+			GW.conn = bind(workspace.DescendantAdded, function(d)
+				if GW.Enabled then pcall(gwApply, d, GW.Strength) end
+			end)
+		end
+		if updateColorFx then updateColorFx() end
+		if not on then
+			if GW.conn then GW.conn:Disconnect() GW.conn = nil end
+			for d, s in pairs(GW.saved) do
+				if d.Parent then
+					pcall(function()
+						if s.part then d.Color = s.Color
+						elseif s.decal then d.Color3 = s.Color end
+					end)
+				end
+			end
+			GW.saved = {}
+		end
+	end
+	table.insert(cleanups, function()
+		GW.Enabled = false
+		gwSet(false)
+	end)
+
+	----------------------------------------------------------------
+	-- SKYBOX
+	-- Replaces the sky with one loaded from an asset / texture ID.
+	--
+	-- NOTE: Sky has NO "Enabled" property (only post-effects like Bloom/Blur
+	-- do). Setting s.Enabled throws "Enabled is not a valid member of Sky"
+	-- and used to abort the whole toggle BEFORE the sky was ever parented.
+	-- A Sky is active simply by being parented under Lighting.
+	--
+	-- sbLoadAsset uses the executor's game:GetObjects to pull the asset and
+	-- extract from it:
+	--   1) a ready-made Sky inside the asset -> clone it, keeping its faces
+	--   2) a Decal/Texture inside the asset -> its .Texture on all 6 faces
+	--   3) fallback -> the ID itself as a texture on all 6 faces
+	-- Originals are stashed with Parent = nil and restored on disable.
+	----------------------------------------------------------------
+	local SB = {
+		Enabled = false,
+		Index = 1,
+		Ids = { 112747153389263, 110290405998332, 93756493920633 },
+		sky = nil, originals = {},
+	}
+	local SB_SIDES = { "Bk", "Dn", "Ft", "Lf", "Rt", "Up" }
+
+	local function sbTexFace(sky, tex)
+		for _, side in ipairs(SB_SIDES) do
+			pcall(function() sky["Skybox" .. side] = tex end)
+		end
+	end
+
+	local function sbLoadAsset(id)
+		local getter = game.GetObjects
+		if not getter then return nil end
+		local ok, objs = pcall(function()
+			return game:GetObjects("rbxassetid://" .. tostring(id))
+		end)
+		if not ok or not objs then return nil end
+		-- 1) a ready-made Sky inside the asset -> clone it
+		for _, o in ipairs(objs) do
+			local found = nil
+			if o:IsA("Sky") then found = o
+			else found = o:FindFirstChildWhichIsA("Sky", true) end
+			if found then
+				local okc, clone = pcall(function() return found:Clone() end)
+				if okc and clone then return clone end
+			end
+		end
+		-- 2) a Decal/Texture inside -> use its texture on all 6 faces
+		for _, o in ipairs(objs) do
+			local dec = nil
+			if o:IsA("Decal") then dec = o
+			elseif o:IsA("Texture") then dec = o
+			else
+				dec = o:FindFirstChildWhichIsA("Decal", true)
+					or o:FindFirstChildWhichIsA("Texture", true)
+			end
+			if dec then
+				local tex = nil
+				pcall(function() tex = dec.Texture end)
+				if tex and tex ~= "" then
+					local s = Instance.new("Sky")
+					sbTexFace(s, tex)
+					return s
+				end
+			end
+		end
+		return nil
+	end
+
+	local function sbBuildSky(id)
+		local sky = sbLoadAsset(id)
+		if sky then return sky end
+		-- 3) fallback: the ID itself as a texture on all 6 faces
+		local s = Instance.new("Sky")
+		sbTexFace(s, "rbxassetid://" .. tostring(id))
+		-- real property name is CelestialBodiesShown ("CelestialBodies" does not exist)
+		pcall(function() s.CelestialBodiesShown = false end)
+		return s
+	end
+
+	local function sbStashOriginals()
+		-- snapshot the child list first: we reparent inside the loop, and
+		-- iterating a live table while removing from it skips entries
+		-- (this silently left the 2nd original Sky active)
+		local snapshot = {}
+		for _, v in ipairs(Lighting:GetChildren()) do
+			table.insert(snapshot, v)
+		end
+		for _, v in ipairs(snapshot) do
+			if v:IsA("Sky") then
+				local seen = false
+				for _, saved in ipairs(SB.originals) do
+					if saved == v then seen = true end
+				end
+				if not seen then
+					table.insert(SB.originals, v)
+					pcall(function() v.Parent = nil end)
+				end
+			end
+		end
+	end
+
+	local function sbApply()
+		-- drop a previous psy_sky so only one is ever live
+		local old = Lighting:FindFirstChild("psy_sky")
+		if old then pcall(function() old:Destroy() end) end
+		sbStashOriginals()
+		local id = SB.Ids[SB.Index] or SB.Ids[1]
+		local sky = sbBuildSky(id)
+		sky.Name = "psy_sky"
+		sky.Parent = Lighting
+		SB.sky = sky
+	end
+
+	local function sbRestore()
+		if SB.sky then pcall(function() SB.sky:Destroy() end) SB.sky = nil end
+		local old = Lighting:FindFirstChild("psy_sky")
+		if old then pcall(function() old:Destroy() end) end
+		for _, v in ipairs(SB.originals) do
+			pcall(function() v.Parent = Lighting end)
+		end
+		SB.originals = {}
+	end
+
+	local function sbSet(on)
+		if on then sbApply() else sbRestore() end
+	end
+
+	local function sbReapply()
+		if not SB.Enabled then return end
+		sbApply()
+	end
+
+	table.insert(cleanups, function()
+		SB.Enabled = false
+		pcall(sbRestore)
+	end)
+	----------------------------------------------------------------
+	-- FPS BOOST: chunked, reversible pass. It never writes FogEnd/FogStart,
+	-- CurrentCamera, StreamingEnabled, or removes geometry, so draw distance stays intact.
+	----------------------------------------------------------------
+	local FB = { Enabled=false, saved={}, queue={}, head=1, tail=0, accumulator=0, sweep=0, gui=nil, fpsConn=nil }
+	local fbGlobals = { shadows=Lighting.GlobalShadows, softness=Lighting.ShadowSoftness,
+		specular=Lighting.EnvironmentSpecularScale, interpolation=workspace.InterpolationThrottling }
+	local fbTerrain = workspace:FindFirstChildOfClass("Terrain")
+	if fbTerrain then fbGlobals.decoration=fbTerrain.Decoration; fbGlobals.waveSize=fbTerrain.WaterWaveSize;
+		fbGlobals.waveSpeed=fbTerrain.WaterWaveSpeed; fbGlobals.waterReflect=fbTerrain.WaterReflectance end
+	local function fbProtected(inst)
+		if inst:IsA("Highlight") or inst:IsA("BoxHandleAdornment") then return true end
+		local node=inst
+		while node do
+			if string.sub(node.Name or "",1,4)=="psy_" then return true end
+			node=node.Parent
+		end
+		return false
+	end
+	local function fbRemember(inst, prop)
+		local state=FB.saved[inst]
+		if not state then state={}; FB.saved[inst]=state end
+		if state[prop]==nil then local ok,value=pcall(function() return inst[prop] end); if ok then state[prop]=value end end
+	end
+	local function fbOptimize(inst)
+		if not inst.Parent or fbProtected(inst) or inst:IsA("Terrain") then return end
+		-- Keep all renderable assets/materials untouched: stripping mesh/decal
+		-- textures made the world white and broke the grayscale pass.
+		if inst:IsA("BasePart") then
+			fbRemember(inst,"CastShadow"); inst.CastShadow=false
+		elseif inst:IsA("ParticleEmitter") or inst:IsA("Smoke") or inst:IsA("Fire") or inst:IsA("Sparkles")
+			or inst:IsA("Trail") or inst:IsA("Beam") or inst:IsA("PostEffect") then
+			if inst.Enabled then fbRemember(inst,"Enabled"); inst.Enabled=false end
+		elseif inst:IsA("Light") then
+			if inst.Shadows then fbRemember(inst,"Shadows"); inst.Shadows=false end
+		elseif inst:IsA("Explosion") then fbRemember(inst,"Visible"); inst.Visible=false
+		end
+	end
+	local function fbApplyGlobals()
+		Lighting.GlobalShadows=false; Lighting.ShadowSoftness=0
+		Lighting.EnvironmentSpecularScale=Shader.Enabled and math.max(Shader.originalSpecular,0.75) or 0
+		if fbTerrain then
+			pcall(function() fbTerrain.Decoration=false; fbTerrain.WaterWaveSize=0; fbTerrain.WaterWaveSpeed=0; fbTerrain.WaterReflectance=0 end)
+		end
+		pcall(function() workspace.InterpolationThrottling=Enum.InterpolationThrottlingMode.Enabled end)
+	end
+	local function fbEnqueue(inst) FB.tail+=1; FB.queue[FB.tail]=inst end
+	local function fbSweep(root)
+		local list=root:GetDescendants()
+		task.spawn(function()
+			for i,inst in ipairs(list) do
+				if not FB.Enabled then return end
+				pcall(fbOptimize,inst)
+				if i%400==0 then RunService.Heartbeat:Wait() end
+			end
+		end)
+	end
+	local function fbRestore()
+		for inst,state in pairs(FB.saved) do
+			pcall(function()
+				if state.parent then inst.Parent=state.parent end
+				for prop,value in pairs(state) do if prop~="parent" then inst[prop]=value end end
+			end)
+		end
+		FB.saved={}
+		pcall(function()
+			Lighting.GlobalShadows=fbGlobals.shadows; Lighting.ShadowSoftness=fbGlobals.softness
+			Lighting.EnvironmentSpecularScale=Shader.Enabled and math.max(Shader.originalSpecular,0.75) or fbGlobals.specular
+		end)
+		pcall(function() workspace.InterpolationThrottling=fbGlobals.interpolation end)
+		if fbTerrain then pcall(function() fbTerrain.Decoration=fbGlobals.decoration; fbTerrain.WaterWaveSize=fbGlobals.waveSize; fbTerrain.WaterWaveSpeed=fbGlobals.waveSpeed; fbTerrain.WaterReflectance=fbGlobals.waterReflect end) end
+		if FB.gui then FB.gui:Destroy(); FB.gui=nil end
+		FB.fpsLabel=nil
+	end
+	local function fbSet(on)
+		if on then
+			fbApplyGlobals(); fbSweep(Lighting); fbSweep(workspace)
+			task.spawn(function()
+				local pg=LocalPlayer:WaitForChild("PlayerGui",10)
+				if FB.Enabled and pg then
+					local screen=Instance.new("ScreenGui"); screen.Name="psy_FpsCounter"; screen.ResetOnSpawn=false; screen.IgnoreGuiInset=true; screen.DisplayOrder=20
+					local label=Instance.new("TextLabel"); label.Size=UDim2.fromOffset(90,22); label.Position=UDim2.fromOffset(6,6)
+					label.BackgroundColor3=Color3.new(0,0,0); label.BackgroundTransparency=0.5; label.TextColor3=GREEN
+					label.Font=Enum.Font.Code; label.TextSize=14; label.Text="FPS: --"; label.Parent=screen; screen.Parent=pg; FB.gui=screen; FB.fpsLabel=label
+				end
+			end)
+			local frameCount,fpsClock=0,0
+			FB.fpsConn=RunService.Heartbeat:Connect(function(dt)
+				if not FB.Enabled then return end
+				frameCount+=1; fpsClock+=dt
+				if fpsClock>=0.5 then if FB.fpsLabel then FB.fpsLabel.Text=string.format("FPS: %d",frameCount/fpsClock+0.5) end; frameCount=0; fpsClock=0 end
+				local n=0
+				while FB.head<=FB.tail and n<150 do local inst=FB.queue[FB.head]; FB.queue[FB.head]=nil; FB.head+=1; n+=1; pcall(fbOptimize,inst) end
+				if FB.head>FB.tail then FB.head=1; FB.tail=0 end
+				FB.accumulator+=dt; FB.sweep+=dt
+				if FB.accumulator>=10 then FB.accumulator=0; fbApplyGlobals() end
+				if FB.sweep>=60 then FB.sweep=0; fbSweep(workspace) end
+			end)
+			FB.conn=workspace.DescendantAdded:Connect(fbEnqueue)
+			FB.lightConn=Lighting.DescendantAdded:Connect(fbEnqueue)
+		else
+			if FB.conn then FB.conn:Disconnect(); FB.conn=nil end
+			if FB.lightConn then FB.lightConn:Disconnect(); FB.lightConn=nil end
+			if FB.fpsConn then FB.fpsConn:Disconnect(); FB.fpsConn=nil end
+			fbRestore(); FB.queue={}; FB.head=1; FB.tail=0
+		end
+	end
+	table.insert(cleanups, function() FB.Enabled=false; fbSet(false) end)
+
+	----------------------------------------------------------------
 	-- VISUALS sub-page layout (unified blocks)
 	----------------------------------------------------------------
 	local Y = 10
@@ -4677,6 +4940,69 @@ do
 				end,
 			},
 		},
+	}))
+
+	add(featureBlock(visEffectsScroll, Y, {
+		name = "Grayscale World",
+		onToggle = function(v)
+			GW.Enabled = v
+			gwSet(v)
+		end,
+		extras = {
+			{
+				kind = "slider",
+				label = "Strength",
+				min = 0, max = 100, step = 1, value = GW.Strength * 100,
+				format = function(x) return tostring(math.floor(x)) .. "%" end,
+				onChange = function(x)
+					GW.Strength = x / 100
+					if GW.Enabled then gwRecompute() end
+				end,
+			},
+		},
+	}))
+
+	add(featureBlock(visEffectsScroll, Y, {
+		name = "Shaders",
+		onToggle = function(v)
+			Shader.Enabled = v
+			updateColorFx()
+		end,
+	}))
+	table.insert(cleanups, function()
+		Shader.Enabled=false
+		if Shader.color then pcall(function() Shader.color:Destroy() end) end
+		if Shader.bloom then pcall(function() Shader.bloom:Destroy() end) end
+		if Shader.rays then pcall(function() Shader.rays:Destroy() end) end
+		pcall(function() Lighting.EnvironmentSpecularScale=Shader.originalSpecular end)
+	end)
+
+	add(featureBlock(visEffectsScroll, Y, {
+		name = "Skybox",
+		onToggle = function(v)
+			SB.Enabled = v
+			sbSet(v)
+		end,
+		extras = {
+			{
+				kind = "dropdown",
+				label = "Sky",
+				opts = { "Sky 1", "Sky 2", "Sky 3" },
+				default = SB.Index,
+				onChange = function(i)
+					SB.Index = i
+					if SB.Enabled then sbReapply() end
+				end,
+			},
+		},
+	}))
+
+	add(featureBlock(visEffectsScroll, Y, {
+		name = "FPS Boost",
+		onToggle = function(v)
+			FB.Enabled = v
+			fbSet(v)
+		end,
 	}))
 
 	visEffectsScroll.CanvasSize = UDim2.new(0, 0, 0, Y + 16)
@@ -4852,6 +5178,12 @@ bind(UIS.InputBegan, function(i, gp)
 			return
 		end
 		listening = nil
+		if f.Bind then
+			savedSettings.binds[f.Name] = { kind = f.Bind.Kind, name = (f.Bind.Kind == "Key" and f.Bind.Key or f.Bind.Type).Name }
+		else
+			savedSettings.binds[f.Name] = nil
+		end
+		saveSettings()
 		f.RefreshBind()
 		notify(f.Name .. " keybind: " .. bindName(f.Bind))
 		return
@@ -4874,7 +5206,7 @@ local function setTab(name)
 	homeScroll.Visible = (name == "Home")
 	featPage.Visible = (name == "Features")
 	visPage.Visible = (name == "Visuals")
-	if Chams.Page then Chams.Page.Visible = (name == "ESP") end
+	if ESP.Page then ESP.Page.Visible = (name == "ESP") end
 	if Aim.Page then Aim.Page.Visible = (name == "Aim") end
 	if name ~= "Features" then overlay.Visible = false end
 	for n, t in pairs({ Home = tabHome, Features = tabFeat, Visuals = tabVis, ESP = tabEsp, Aim = tabAim }) do
@@ -5753,8 +6085,6 @@ end)
 local function destroy()
 	Fly.Enabled = false
 	Noclip.Enabled = false
-	Chams.Enabled = false
-	Chams.HideSkin = false
 	loaderActive = false
 	for _, fn in ipairs(cleanups) do pcall(fn) end
 	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
