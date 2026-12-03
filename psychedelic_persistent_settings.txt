@@ -219,11 +219,6 @@ local CHAM_STYLES = {
 	"Rainbow Wire",  -- 14 wireframe with rainbow hues
 	"Gradient",      -- 15 colour shades with height
 }
-local BSPAWN_BOX = {
-	"Off",
-	"Spawn only",
-	"Always",
-}
 local Chams = {                                       -- ESP (all state lives in this ONE table)
 	Enabled = false,
 	HideSkin = false,
@@ -233,7 +228,7 @@ local Chams = {                                       -- ESP (all state lives in
 	Style = 1,         -- index into CHAM_STYLES
 	TeamColor = false, -- colour by team instead of the picked colour
 	HpColor = false,   -- colour by health (green -> red)
-	SpawnBox = 2,      -- index into BSPAWN_BOX: bounding spawn box mode
+	OneBox = false,    -- one hull per character (no Highlight, no 31 cap)
 	Page = nil,        -- ESP page frame (filled by the UI block)
 	SetEnabled = nil,  -- filled by the engine block
 	SetHideSkin = nil, -- filled by the engine block
@@ -2840,6 +2835,10 @@ do
 			entry.grad = i / math.max(#e.parts, 1)
 			entry.check = (i % 2 == 0)
 		end
+		-- the body size is derived from the parts, so drop the cached value
+		-- whenever the rig changes (respawn, R6/R15 swap, accessory reload)
+		e.bodySize = nil
+		e.root = nil
 		e.dirty = true
 	end
 	local function track(model, humanoid)
@@ -3074,7 +3073,7 @@ do
 				e.teamColor = team.TeamColor and team.TeamColor.Color or team.Color
 			end
 		end
-		if Chams.HpColor or Chams.SpawnBox ~= 1 then
+		if Chams.HpColor or Chams.OneBox then
 			if humanoid then
 				local maxH = humanoid.MaxHealth
 				if type(maxH) ~= "number" then maxH = 100 end
@@ -3082,43 +3081,55 @@ do
 				e.health = math.clamp((humanoid.Health / maxH) * 100, 0, 100)
 			end
 		end
-		-- whole-character hull ("spawn box"): one hull around every part
-		if Chams.SpawnBox ~= 1 and Chams.Enabled and not e.dead then
-			local okBB, cf, sz = pcall(function() return model:GetBoundingBox() end)
-			if okBB and cf and sz then
-				if not e.spawnBox or e.spawnBox.Parent ~= folder then
-					destroyBox(e.spawnBox)
-					e.spawnBox = Instance.new("BoxHandleAdornment")
-					e.spawnBox.Name = "psy_spawnbox"
-					e.spawnBox.AlwaysOnTop = true
-					e.spawnBox.ZIndex = 9
-					e.spawnBox.Parent = folder
+		-- ONE BOX MODE: a single hull per character that is not a Highlight,
+		-- so it sidesteps the 31-Highlight cap and works on any player count.
+		-- Adorned to the HumanoidRootPart instead of the model: the root part
+		-- has a stable CFrame and a real size, so the box actually tracks the
+		-- torso rigidly instead of wobbling with the animated bounding box.
+		if Chams.OneBox and Chams.Enabled and not e.dead then
+			local root = e.root
+			if not root or root.Parent ~= model then
+				root = e.hum and e.hum.RootPart or model:FindFirstChild("HumanoidRootPart")
+				e.root = root
+			end
+			if root then
+				local b = e.spawnBox
+				if not b or b.Parent ~= folder then
+					destroyBox(b)
+					b = Instance.new("BoxHandleAdornment")
+					b.Name = "psy_onebox"
+					b.AlwaysOnTop = true
+					b.ZIndex = 9
+					b.Parent = folder
+					e.spawnBox = b
 				end
-				local isSpawn = false
-				if Chams.SpawnBox == 2 and e.player then
-					local okS, sv = pcall(function()
-						return workspace:FindFirstChildOfClass("SpawnLocation")
-					end)
-					if okS and sv then
-						local okD, dist = pcall(function()
-							return ((cf.Position - sv.Position) * Vector3.new(1, 0, 1)).Magnitude
-						end)
-						isSpawn = okD and dist and dist < 60
+				-- hull size from the root part, nudged to the full limb span so
+				-- it wraps the body instead of just the torso block
+				local sz = e.bodySize
+				if not sz then
+					local okBB, _, bbSize = pcall(function() return model:GetBoundingBox() end)
+					if okBB and bbSize then
+						e.bodySize = bbSize
+						sz = bbSize
+					else
+						-- bounding box unavailable (rare, but a rig without limbs
+						-- will do it): fall back to the root part size so the box
+						-- still shows up instead of silently never appearing
+						local okR, rsz = pcall(function() return root.Size end)
+						if okR and rsz then
+							e.bodySize = Vector3.new(rsz.X * 2.2, rsz.Y * 1.05, rsz.Z * 1.2)
+							sz = e.bodySize
+						end
 					end
 				end
-				if Chams.SpawnBox == 3 or isSpawn then
-					local b = e.spawnBox
-					b.Adornee = model
+				if sz then
+					if b.Adornee ~= root then b.Adornee = root end
 					if b.Size ~= sz then b.Size = sz end
-					if b.CFrame ~= cf then b.CFrame = cf end
 					local c2 = color
 					if Chams.HpColor and e.health then c2 = Color3.fromHSV(0.33 * (e.health / 100), 1, 1) end
 					if b.Color3 ~= c2 then b.Color3 = c2 end
 					local t2 = math.clamp(transparency + 0.25, 0, 1)
 					if b.Transparency ~= t2 then b.Transparency = t2 end
-				elseif e.spawnBox then
-					destroyBox(e.spawnBox)
-					e.spawnBox = nil
 				end
 			end
 		elseif e.spawnBox then
@@ -3290,38 +3301,64 @@ do
 		-- red (0) -> yellow (0.5) -> green (1)
 		return Color3.fromHSV(0.33 * f, 1, 1)
 	end
-	local function worldCorners(model)
-		local ok, cf, size = pcall(function()
-			return model:GetBoundingBox()
-		end)
-		if not ok or not cf or not size then return nil end
-		local half = size / 2
-		local pts = {}
-		for xi = -1, 1, 2 do
-			for yi = -1, 1, 2 do
-				for zi = -1, 1, 2 do
-					local off = Vector3.new(half.X * xi, half.Y * yi, half.Z * zi)
-					table.insert(pts, cf:PointToWorldSpace(off))
-				end
-			end
+	-- Screen box that actually hugs the character.
+	--
+	-- Naively projecting the model's bounding-box corners is both slow (it
+	-- rebuilds 8 vectors and calls GetBoundingBox every frame) and wrong: a
+	-- bounding box is axis-aligned in WORLD space, so it visibly grows and
+	-- shrinks as the character turns. That is the "doesn't sit on the player"
+	-- jitter. Instead:
+	--   * the body axis comes from the HumanoidRootPart CFrame (object space),
+	--     which rotates with the character and stays rock steady
+	--   * the box edges are the projected extent of the two endpoints of that
+	--     axis, expanded by the projected half-width of the torso
+	-- That is 2 projections per frame instead of 8, and it is stable.
+	local function bodyAxes(e)
+		local model = e.model
+		local root = e.root
+		if not root or root.Parent ~= model then
+			root = e.hum and e.hum.RootPart or model:FindFirstChild("HumanoidRootPart")
+				or model:FindFirstChildOfClass("Humanoid") and nil
+			e.root = root
 		end
-		return pts
+		if not root then return nil end
+		return root, e.bodySize
 	end
-	local function project(pts, camera)
-		local minX, minY = math.huge, math.huge
-		local maxX, maxY = -math.huge, -math.huge
-		local anyFront = false
-		for _, wp in ipairs(pts) do
-			local sp, onScreen = camera:WorldToViewportPoint(wp)
-			if sp.Z > 0 then anyFront = true end
-			local x, y = sp.X, sp.Y
-			if x < minX then minX = x end
-			if x > maxX then maxX = x end
-			if y < minY then minY = y end
-			if y > maxY then maxY = y end
+	local function projectBox(root, size, camera)
+		-- bottom and top of the body in world space
+		local half = size / 2
+		local up = size.Y / 2
+		local cf = root.CFrame
+		local bottom = cf.Position - Vector3.new(0, up, 0)
+		local top = cf.Position + Vector3.new(0, up, 0)
+		local sb, okB = camera:WorldToViewportPoint(bottom)
+		local st, okT = camera:WorldToViewportPoint(top)
+		if not okB and not okT then return nil end
+		if sb.Z <= 0 and st.Z <= 0 then return nil end
+		-- Width. Projecting a side offset breaks down when the camera looks
+		-- straight down the character's right axis (the offset collapses to
+		-- zero and the box degenerates into a line). Derive the width from the
+		-- projected body height instead, scaled by the body's real proportions
+		-- - that stays sane from every angle.
+		local bodyH = math.abs(st.Y - sb.Y)
+		local wide = 0
+		if size.Y > 0 then
+			wide = bodyH * (half.X / size.Y)
 		end
-		if not anyFront then return nil end
-		return minX, minY, maxX, maxY
+		-- never thinner than a few pixels, never wider than the body is tall
+		local halfW = math.clamp(wide, 4, math.max(bodyH * 1.2, 8))
+		-- still use the true side projection when it is meaningful
+		local side = cf.RightVector * half.X
+		local sp = camera:WorldToViewportPoint(cf.Position + side)
+		local sc = camera:WorldToViewportPoint(cf.Position)
+		if sp.Z > 0 and sc.Z > 0 then
+			local realW = math.abs(sp.X - sc.X)
+			if realW > halfW then halfW = realW end
+		end
+		local minY = math.min(sb.Y, st.Y)
+		local maxY = math.max(sb.Y, st.Y)
+		local cx = (sb.X + st.X) / 2
+		return cx - halfW, minY, cx + halfW, maxY
 	end
 	-- drawing-API object wrapper: create lazily, update in place
 	local function b2dNew(kind)
@@ -3521,32 +3558,46 @@ do
 			end
 		end
 	end
+	local function b2dHideKit(e)
+		local kit = e.kit
+		if not kit then return end
+		for _, it in ipairs(kit.corner) do b2dHide(it) end
+		b2dHide(kit.fill)
+		b2dHide(kit.edge)
+	end
+	-- throttle: 30 Hz is plenty for a screen box and halves the work
+	local lastBox = 0
 	local function b2dStep(now)
-		if CH2D.Enabled then
-			ensureGui()
-		end
+		if CH2D.Enabled then ensureGui() end
+		if not CH2D.Enabled then return end
+		if now - lastBox < 1 / 30 then return end
+		lastBox = now
 		local camera = workspace.CurrentCamera
 		if not camera then return end
 		for model, e in pairs(entities) do
-			if CH2D.Enabled and not e.dead and model.Parent then
-				local pts = worldCorners(model)
+			if not e.dead and model.Parent then
+				local root, size = bodyAxes(e)
+				-- fall back to a sensible body size until the real one is known
+				if not size then
+					local okBB, _, bb = pcall(function() return model:GetBoundingBox() end)
+					if okBB and bb then size = bb e.bodySize = bb end
+				end
 				local minX, minY, maxX, maxY = nil, nil, nil, nil
-				if pts then minX, minY, maxX, maxY = project(pts, camera) end
+				if root and size then
+					minX, minY, maxX, maxY = projectBox(root, size, camera)
+				end
 				if minX then
 					local w, h = maxX - minX, maxY - minY
 					if w > 1 and h > 1 and w < 4000 and h < 4000 then
 						b2dDraw(e, minX, minY, w, h)
-					elseif e.kit then
-						for _, it in pairs(e.kit.corner) do b2dHide(it) end
-						b2dHide(e.kit.fill) b2dHide(e.kit.edge)
+					else
+						b2dHideKit(e)
 					end
-				elseif e.kit then
-					for _, it in pairs(e.kit.corner) do b2dHide(it) end
-					b2dHide(e.kit.fill) b2dHide(e.kit.edge)
+				else
+					b2dHideKit(e)
 				end
-			elseif e.kit then
-				for _, it in pairs(e.kit.corner) do b2dHide(it) end
-				b2dHide(e.kit.fill) b2dHide(e.kit.edge)
+			else
+				b2dHideKit(e)
 			end
 		end
 	end
@@ -3589,6 +3640,9 @@ do
 		Parent = content,
 	})
 	Chams.Page = page
+	-- Canvas size is measured from the tallest child after the cards are
+	-- built (see refreshCanvases). Hard-coding it meant the last cards sat
+	-- below the canvas and simply could not be scrolled to.
 	local function mkScroll(name, canvasH)
 		return new("ScrollingFrame", {
 			Name = name,
@@ -3596,8 +3650,11 @@ do
 			Size = UDim2.new(1, 0, 1, -46),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
-			ScrollBarThickness = 2,
+			ScrollBarThickness = 3,
 			ScrollBarImageColor3 = WHITE,
+			ScrollBarImageTransparency = 0.4,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
 			CanvasSize = UDim2.new(0, 0, 0, canvasH),
 			Visible = false,
 			Parent = page,
@@ -3882,19 +3939,31 @@ do
 				Chams.Transparency = x
 			end,
 		})
-		-- whole-character box
-		uiDropdown(panel, 252, "Body box", BSPAWN_BOX, Chams.SpawnBox, function(i)
-			Chams.SpawnBox = i
+		-- ONE BOX: single hull per character, bypasses the 31-Highlight cap
+		textLabel({
+			Text = "One Box",
+			Font = Enum.Font.GothamMedium,
+			TextSize = 12,
+			TextColor3 = SUB,
+			TextYAlignment = Enum.TextYAlignment.Center,
+			Position = UDim2.fromOffset(16, 252),
+			Size = UDim2.fromOffset(150, 32),
+			Parent = panel,
+		})
+		local oneSw
+		oneSw = makeSwitch(panel, UDim2.new(1, -14, 0, 254), Vector2.new(1, 0), false, function(v)
+			oneSw.Set(v)
+			Chams.OneBox = v
 		end)
 	end
 	textLabel({
-		Text = "15 styles · chams follow every body part · dead players skipped",
+		Text = "Body chams · 15 styles · one box per player bypasses the 31 Highlight cap",
 		Font = Enum.Font.Gotham,
 		TextSize = 10,
 		TextColor3 = Color3.fromRGB(100, 106, 118),
 		TextWrapped = true,
 		Position = UDim2.fromOffset(16, 318),
-		Size = UDim2.new(1, - 32, 0, 16),
+		Size = UDim2.new(1, - 32, 0, 24),
 		Parent = cs,
 	})
 	----------------------------------------------------------------
@@ -3982,7 +4051,7 @@ do
 		TextColor3 = Color3.fromRGB(100, 106, 118),
 		TextWrapped = true,
 		Position = UDim2.fromOffset(16, 566),
-		Size = UDim2.new(1, - 32, 0, 16),
+		Size = UDim2.new(1, - 32, 0, 24),
 		Parent = cs,
 	})
 	-- ESP sub page (placeholder for now)
@@ -4034,6 +4103,37 @@ do
 			Parent = scrolls.Visuals,
 		})
 	end
+	----------------------------------------------------------------
+	-- Canvas auto-fit. Every card is placed with an absolute Y offset, so
+	-- the scroll needs a canvas at least as tall as the lowest child or the
+	-- bottom cards can never be reached. Measure, then keep it in sync in
+	-- case a card grows later (dropdowns, wrapping labels).
+	----------------------------------------------------------------
+	local function canvasFor(scroll)
+		local tallest = 0
+		for _, child in ipairs(scroll:GetChildren()) do
+			if child:IsA("GuiObject") then
+				local p = child.Position
+				local sz = child.Size
+				local bottom = p.Y.Offset + sz.Y.Offset
+				local scaleBottom = p.Y.Scale + sz.Y.Scale
+				if scaleBottom < 1 then bottom = bottom end
+				if bottom > tallest then tallest = bottom end
+			end
+		end
+		return tallest
+	end
+	local function refreshCanvases()
+		for name, sc in pairs(scrolls) do
+			local h = canvasFor(sc) + 24
+			if h < 120 then h = 120 end
+			sc.CanvasSize = UDim2.new(0, 0, 0, h)
+		end
+	end
+	refreshCanvases()
+	-- and again after the layout settles (fonts, wrapped text, dropdowns)
+	task.defer(function() pcall(refreshCanvases) end)
+	task.delay(1, function() pcall(refreshCanvases) end)
 	setSub("Chams")
 end
 --------------------------------------------------------------------
