@@ -24,7 +24,6 @@ local TweenService = game:GetService("TweenService")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
-local MaterialService = game:GetService("MaterialService")
 local SoundService = game:GetService("SoundService")
 local ContentProvider = game:GetService("ContentProvider")
 local MarketplaceService = game:GetService("MarketplaceService")
@@ -4721,9 +4720,6 @@ do
 	local FB = { Enabled=false, saved={}, queue={}, head=1, tail=0, accumulator=0, sweep=0, gui=nil, fpsConn=nil }
 	local fbGlobals = { shadows=Lighting.GlobalShadows, softness=Lighting.ShadowSoftness,
 		specular=Lighting.EnvironmentSpecularScale, interpolation=workspace.InterpolationThrottling }
-	pcall(function() fbGlobals.material2022=MaterialService.Use2022Materials end)
-	pcall(function() fbGlobals.quality=settings().Rendering.QualityLevel end)
-	pcall(function() fbGlobals.savedQuality=UserSettings():GetService("UserGameSettings").SavedQualityLevel end)
 	local fbTerrain = workspace:FindFirstChildOfClass("Terrain")
 	if fbTerrain then fbGlobals.decoration=fbTerrain.Decoration; fbGlobals.waveSize=fbTerrain.WaterWaveSize;
 		fbGlobals.waveSpeed=fbTerrain.WaterWaveSpeed; fbGlobals.waterReflect=fbTerrain.WaterReflectance end
@@ -4741,52 +4737,26 @@ do
 		if not state then state={}; FB.saved[inst]=state end
 		if state[prop]==nil then local ok,value=pcall(function() return inst[prop] end); if ok then state[prop]=value end end
 	end
-	local function fbHide(inst)
-		local state=FB.saved[inst]
-		if not state then state={}; FB.saved[inst]=state end
-		if state.parent==nil then state.parent=inst.Parent end
-		inst.Parent=nil
-	end
 	local function fbOptimize(inst)
 		if not inst.Parent or fbProtected(inst) or inst:IsA("Terrain") then return end
-		local inChar=false; local ancestor=inst:FindFirstAncestorOfClass("Model")
-		while ancestor do if ancestor:FindFirstChildOfClass("Humanoid") then inChar=true; break end; ancestor=ancestor:FindFirstAncestorOfClass("Model") end
-		local touch=(not inChar)
+		-- Keep all renderable assets/materials untouched: stripping mesh/decal
+		-- textures made the world white and broke the grayscale pass.
 		if inst:IsA("BasePart") then
 			fbRemember(inst,"CastShadow"); inst.CastShadow=false
-			if touch then
-				fbRemember(inst,"Reflectance"); inst.Reflectance=0
-				if inst.Material~=Enum.Material.Neon and inst.Material~=Enum.Material.Glass and inst.Material~=Enum.Material.ForceField then
-					fbRemember(inst,"Material"); inst.Material=Enum.Material.SmoothPlastic
-				end
-			end
-			if inst:IsA("MeshPart") then
-				fbRemember(inst,"RenderFidelity"); pcall(function() inst.RenderFidelity=Enum.RenderFidelity.Performance end)
-				if touch then fbRemember(inst,"TextureID"); inst.TextureID="" end
-			elseif inst:IsA("PartOperation") then fbRemember(inst,"RenderFidelity"); pcall(function() inst.RenderFidelity=Enum.RenderFidelity.Performance end) end
-		elseif inst:IsA("Decal") or inst:IsA("Texture") then
-			if touch then fbRemember(inst,"Transparency"); inst.Transparency=1 end
-		elseif inst:IsA("SurfaceAppearance") then if touch then fbHide(inst) end
 		elseif inst:IsA("ParticleEmitter") or inst:IsA("Smoke") or inst:IsA("Fire") or inst:IsA("Sparkles")
 			or inst:IsA("Trail") or inst:IsA("Beam") or inst:IsA("PostEffect") then
 			if inst.Enabled then fbRemember(inst,"Enabled"); inst.Enabled=false end
 		elseif inst:IsA("Light") then
 			if inst.Shadows then fbRemember(inst,"Shadows"); inst.Shadows=false end
-		elseif inst:IsA("Atmosphere") or inst:IsA("Clouds") or inst:IsA("MaterialVariant") then fbHide(inst)
 		elseif inst:IsA("Explosion") then fbRemember(inst,"Visible"); inst.Visible=false
-		elseif inst:IsA("Humanoid") then fbRemember(inst,"DisplayDistanceType"); fbRemember(inst,"HealthDisplayType");
-			pcall(function() inst.DisplayDistanceType=Enum.HumanoidDisplayDistanceType.None; inst.HealthDisplayType=Enum.HumanoidHealthDisplayType.AlwaysOff end)
 		end
 	end
 	local function fbApplyGlobals()
 		Lighting.GlobalShadows=false; Lighting.ShadowSoftness=0; Lighting.EnvironmentSpecularScale=0
-		pcall(function() MaterialService.Use2022Materials=false end)
 		if fbTerrain then
 			pcall(function() fbTerrain.Decoration=false; fbTerrain.WaterWaveSize=0; fbTerrain.WaterWaveSpeed=0; fbTerrain.WaterReflectance=0 end)
 		end
 		pcall(function() workspace.InterpolationThrottling=Enum.InterpolationThrottlingMode.Enabled end)
-		pcall(function() settings().Rendering.QualityLevel=Enum.QualityLevel.Level01 end)
-		pcall(function() UserSettings():GetService("UserGameSettings").SavedQualityLevel=Enum.SavedQualitySetting.QualityLevel1 end)
 	end
 	local function fbEnqueue(inst) FB.tail+=1; FB.queue[FB.tail]=inst end
 	local function fbSweep(root)
@@ -4809,9 +4779,6 @@ do
 		FB.saved={}
 		pcall(function() Lighting.GlobalShadows=fbGlobals.shadows; Lighting.ShadowSoftness=fbGlobals.softness; Lighting.EnvironmentSpecularScale=fbGlobals.specular end)
 		pcall(function() workspace.InterpolationThrottling=fbGlobals.interpolation end)
-		if fbGlobals.material2022~=nil then pcall(function() MaterialService.Use2022Materials=fbGlobals.material2022 end) end
-		if fbGlobals.quality~=nil then pcall(function() settings().Rendering.QualityLevel=fbGlobals.quality end) end
-		if fbGlobals.savedQuality~=nil then pcall(function() UserSettings():GetService("UserGameSettings").SavedQualityLevel=fbGlobals.savedQuality end) end
 		if fbTerrain then pcall(function() fbTerrain.Decoration=fbGlobals.decoration; fbTerrain.WaterWaveSize=fbGlobals.waveSize; fbTerrain.WaterWaveSpeed=fbGlobals.waveSpeed; fbTerrain.WaterReflectance=fbGlobals.waterReflect end) end
 		if FB.gui then FB.gui:Destroy(); FB.gui=nil end
 		FB.fpsLabel=nil
