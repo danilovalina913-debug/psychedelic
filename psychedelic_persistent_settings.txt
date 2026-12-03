@@ -24,6 +24,7 @@ local TweenService = game:GetService("TweenService")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
+local MaterialService = game:GetService("MaterialService")
 local SoundService = game:GetService("SoundService")
 local ContentProvider = game:GetService("ContentProvider")
 local MarketplaceService = game:GetService("MarketplaceService")
@@ -2885,34 +2886,69 @@ do
 		UpperTorso=true, LowerTorso=true, LeftUpperArm=true, LeftLowerArm=true, LeftHand=true, RightUpperArm=true,
 		RightLowerArm=true, RightHand=true, LeftUpperLeg=true, LeftLowerLeg=true, LeftFoot=true, RightUpperLeg=true,
 		RightLowerLeg=true, RightFoot=true }
+	local function collectParts(model)
+		local parts, seen = {}, {}
+		for _, p in ipairs(model:GetDescendants()) do
+			if p:IsA("BasePart") and not p:FindFirstAncestorOfClass("Accessory")
+				and math.max(p.Size.X,p.Size.Y,p.Size.Z) <= 10 then
+				if bodyNames[p.Name] then seen[p]=true; table.insert(parts,p) end
+			end
+		end
+		if #parts == 0 then
+			for _, p in ipairs(model:GetDescendants()) do
+				if p:IsA("BasePart") and not p:FindFirstAncestorOfClass("Accessory")
+					and p.Name ~= "HumanoidRootPart" and math.max(p.Size.X,p.Size.Y,p.Size.Z) <= 10 then
+					table.insert(parts,p)
+				end
+			end
+		end
+		return parts
+	end
 	local function clearTarget(model)
 		local item = targets[model]; if not item then return end
-		for _, v in ipairs(item.visuals) do pcall(function() v:Destroy() end) end
-		for _, entry in ipairs(item.hidden) do pcall(function() entry.part.LocalTransparencyModifier = entry.value end) end
+		pcall(function() item.h:Destroy() end)
+		for _, box in pairs(item.boxes) do pcall(function() box:Destroy() end) end
+		for _, entry in pairs(item.hidden) do pcall(function() entry.part.LocalTransparencyModifier = entry.value end) end
 		targets[model] = nil
 	end
+	local function syncParts(model, item)
+		local wanted, parts = {}, collectParts(model)
+		for _, part in ipairs(parts) do
+			wanted[part] = true
+			if not item.boxes[part] then
+				local box = Instance.new("BoxHandleAdornment")
+				box.Name="psy_chams_box"; box.Adornee=part; box.Size=part.Size; box.CFrame=CFrame.new()
+				box.AlwaysOnTop=true; box.ZIndex=10; box.Transparency=0.6; box.Visible=false; box.Parent=part
+				item.boxes[part]=box
+			end
+			if not item.hidden[part] then item.hidden[part]={part=part,value=part.LocalTransparencyModifier} end
+			local box=item.boxes[part]; box.Size=part.Size; box.Adornee=part
+		end
+		for part, box in pairs(item.boxes) do
+			if not wanted[part] or not part:IsDescendantOf(model) then
+				pcall(function() box:Destroy() end); item.boxes[part]=nil; item.hidden[part]=nil
+			end
+		end
+		item.parts=parts
+	end
 	local function register(model)
-		if not model:IsA("Model") or model == LocalPlayer.Character or targets[model] then return end
+		if not model:IsA("Model") or model == LocalPlayer.Character then return end
 		local hum = model:FindFirstChildOfClass("Humanoid"); if not hum then return end
-		local list = {}
-		for _, p in ipairs(model:GetChildren()) do
-			if p:IsA("BasePart") and bodyNames[p.Name] and math.max(p.Size.X,p.Size.Y,p.Size.Z) <= 10 then table.insert(list,p) end
+		local item=targets[model]
+		if item then
+			if item.h.Parent ~= model or item.h.Adornee ~= model then pcall(function() item.h:Destroy() end); item.h=Instance.new("Highlight"); item.h.Adornee=model; item.h.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop; item.h.FillTransparency=0.6; item.h.OutlineTransparency=0.15; item.h.Enabled=false; item.h.Parent=model end
+			item.hum=hum; syncParts(model,item); return
 		end
-		if #list == 0 then return end
-		local high = Instance.new("Highlight"); high.Adornee = model; high.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		high.FillTransparency = 0.6; high.OutlineTransparency = 0.15; high.Parent = model
-		local boxes = {}
-		for _, p in ipairs(list) do
-			local box = Instance.new("BoxHandleAdornment"); box.Adornee = p; box.Size = p.Size; box.CFrame = CFrame.new()
-			box.AlwaysOnTop = true; box.ZIndex = 10; box.Transparency = 0.6; box.Parent = p; table.insert(boxes,box)
-		end
-		local visuals = { high }; for _, box in ipairs(boxes) do table.insert(visuals, box) end
-		local hidden = {}; for _, p in ipairs(model:GetDescendants()) do if p:IsA("BasePart") then table.insert(hidden,{part=p, value=p.LocalTransparencyModifier}) end end
-		targets[model] = { h=high, boxes=boxes, visuals=visuals, hidden=hidden, parts=list, hum=hum }
+		local high=Instance.new("Highlight"); high.Name="psy_chams_highlight"; high.Adornee=model; high.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop
+		high.FillTransparency=0.6; high.OutlineTransparency=0.15; high.Enabled=false; high.Parent=model
+		item={h=high,boxes={},hidden={},parts={},hum=hum}; targets[model]=item
+		syncParts(model,item)
 	end
 	local function scan()
-		for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character then register(p.Character) end end
-		for _, d in ipairs(workspace:GetDescendants()) do if d:IsA("Humanoid") and d.Parent and d.Parent:IsA("Model") then register(d.Parent) end end
+		for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character then pcall(register,p.Character) end end
+		for _, d in ipairs(workspace:GetDescendants()) do
+			if d:IsA("Humanoid") and d.Parent and d.Parent:IsA("Model") then pcall(register,d.Parent) end
+		end
 	end
 	local function lightApply()
 		if ESP.Fullbright then
@@ -2928,6 +2964,24 @@ do
 			Lighting.ClockTime=originalLight.ClockTime
 		end
 	end
+	local visRay=RaycastParams.new(); visRay.FilterType=Enum.RaycastFilterType.Exclude; visRay.RespectCanCollide=false
+	local function partVisible(item, part, camera)
+		local filter={LocalPlayer.Character}
+		local origin=camera.CFrame.Position; local direction=part.Position-origin
+		for _=1,16 do
+			visRay.FilterDescendantsInstances=filter
+			local hit=workspace:Raycast(origin,direction,visRay)
+			if not hit then return false end
+			if hit.Instance:IsDescendantOf(item.h.Parent) then return true end
+			local model=hit.Instance:FindFirstAncestorOfClass("Model")
+			if model and model:FindFirstChildOfClass("Humanoid") then table.insert(filter,model)
+			else
+				local accessory=hit.Instance:FindFirstAncestorOfClass("Accessory")
+				if accessory then table.insert(filter,accessory) else return false end
+			end
+		end
+		return false
+	end
 	local function colorFor(item, camera)
 		if ESP.ColorMode == "rainbow" then return Color3.fromHSV(hue,1,1) end
 		if ESP.ColorMode == "hp" then
@@ -2935,13 +2989,9 @@ do
 			return Color3.fromHSV(ratio*0.33,1,1)
 		end
 		if ESP.ColorMode == "visibility" then
-			local p = item.parts[1]; if p and camera then
-				local params = RaycastParams.new(); params.FilterType=Enum.RaycastFilterType.Exclude
-				params.FilterDescendantsInstances={LocalPlayer.Character,item.h.Parent}
-				local hit=workspace:Raycast(camera.CFrame.Position,p.Position-camera.CFrame.Position,params)
-				if hit then return Color3.fromRGB(255,0,0) end
-			end
-			return Color3.fromRGB(0,255,0)
+			local visible, needed=0,math.min(2,#item.parts)
+			for _,part in ipairs(item.parts) do if partVisible(item,part,camera) then visible+=1; if visible>=needed then break end end end
+			return visible>=needed and Color3.fromRGB(0,255,0) or Color3.fromRGB(255,0,0)
 		end
 		return ESP.Color
 	end
@@ -2953,23 +3003,23 @@ do
 		local cam=workspace.CurrentCamera; local my=LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 		local ranked={}
 		for model,item in pairs(targets) do
-			if not model:IsDescendantOf(workspace) or item.hum.Health<=0 then clearTarget(model)
+			if not model:IsDescendantOf(workspace) or not item.hum:IsDescendantOf(model) or item.hum.Health<=0 then clearTarget(model)
 			elseif ESP.Enabled and my and cam then
-				local root=model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso")
-				if root then table.insert(ranked,{item=item,dist=(root.Position-my.Position).Magnitude}) end
+				local root=model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso") or model.PrimaryPart
+				if root and root:IsA("BasePart") then syncParts(model,item); table.insert(ranked,{item=item,dist=(root.Position-my.Position).Magnitude}) end
 			end
 			if item and item.h and not ESP.Enabled then
 				item.h.Enabled=false
-				for _,b in ipairs(item.boxes) do b.Visible=false end
-				for _,entry in ipairs(item.hidden) do pcall(function() entry.part.LocalTransparencyModifier=entry.value end) end
+				for _,b in pairs(item.boxes) do b.Visible=false end
+				for _,entry in pairs(item.hidden) do pcall(function() entry.part.LocalTransparencyModifier=entry.value end) end
 			end
 		end
 		table.sort(ranked,function(a,b) return a.dist<b.dist end)
 		for i,v in ipairs(ranked) do
 			local item=v.item; local c=colorFor(item,cam); local useHighlight=i<=31
 			item.h.Enabled=useHighlight; item.h.FillColor=c; item.h.OutlineColor=c
-			for _,b in ipairs(item.boxes) do b.Visible=not useHighlight; b.Color3=c end
-			for _,entry in ipairs(item.hidden) do
+			for _,b in pairs(item.boxes) do b.Visible=not useHighlight; b.Color3=c end
+			for _,entry in pairs(item.hidden) do
 				pcall(function() entry.part.LocalTransparencyModifier = (ESP.Enabled and not useHighlight) and 1 or entry.value end)
 			end
 		end
@@ -2978,6 +3028,9 @@ do
 	local function lightingChanged() if ESP.Fullbright or ESP.FixedTime then task.defer(lightApply) end end
 	table.insert(conns, Lighting.Changed:Connect(lightingChanged))
 	table.insert(conns, Players.PlayerAdded:Connect(function(p) p.CharacterAdded:Connect(function(c) task.defer(register,c) end) end))
+	bind(workspace.DescendantAdded, function(d)
+		if d:IsA("Humanoid") and d.Parent and d.Parent:IsA("Model") then task.defer(register,d.Parent) end
+	end)
 	table.insert(cleanups, function() for m in pairs(targets) do clearTarget(m) end end)
 	pcall(scan)
 end
@@ -3023,7 +3076,7 @@ do
 	Aim.Prediction = savedNumber(stored.prediction, 0, 0, 200)
 	Aim.VisibleOnly = stored.visibleOnly ~= false
 	Aim.Speed = savedNumber(stored.speed, 100, 0, 100)
-	Aim.AutoAim = stored.autoAim == true
+	Aim.AutoAim = stored.autoAim ~= false
 	Aim.Bind = savedBind or Enum.UserInputType.MouseButton2
 	local moveMouse = mousemoverel
 	local aimAlive = true
@@ -3483,7 +3536,9 @@ do
 			local viewport = camera.ViewportSize
 			return Vector2.new(viewport.X / 2, viewport.Y / 2)
 		end
-		return UIS:GetMouseLocation()
+		local mouse = UIS:GetMouseLocation()
+		local inset = GuiService:GetGuiInset()
+		return mouse - inset
 	end
 	local rayParams = RaycastParams.new()
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -4660,51 +4715,141 @@ do
 		pcall(sbRestore)
 	end)
 	----------------------------------------------------------------
-	-- FPS BOOST
-	-- Reduce per-part shadow work only. Never change streaming, render distance,
-	-- materials, textures, transparency, or the visible geometry.
+	-- FPS BOOST: chunked, reversible pass. It never writes FogEnd/FogStart,
+	-- CurrentCamera, StreamingEnabled, or removes geometry, so draw distance stays intact.
 	----------------------------------------------------------------
-	local FB = { Enabled = false, saved = {}, conn = nil }
-	local function fbIsPsy(d)
-		local node = d
+	local FB = { Enabled=false, saved={}, queue={}, head=1, tail=0, accumulator=0, sweep=0, gui=nil, fpsConn=nil }
+	local fbGlobals = { shadows=Lighting.GlobalShadows, softness=Lighting.ShadowSoftness,
+		specular=Lighting.EnvironmentSpecularScale, interpolation=workspace.InterpolationThrottling }
+	pcall(function() fbGlobals.material2022=MaterialService.Use2022Materials end)
+	pcall(function() fbGlobals.quality=settings().Rendering.QualityLevel end)
+	pcall(function() fbGlobals.savedQuality=UserSettings():GetService("UserGameSettings").SavedQualityLevel end)
+	local fbTerrain = workspace:FindFirstChildOfClass("Terrain")
+	if fbTerrain then fbGlobals.decoration=fbTerrain.Decoration; fbGlobals.waveSize=fbTerrain.WaterWaveSize;
+		fbGlobals.waveSpeed=fbTerrain.WaterWaveSpeed; fbGlobals.waterReflect=fbTerrain.WaterReflectance end
+	local function fbProtected(inst)
+		if inst:IsA("Highlight") or inst:IsA("BoxHandleAdornment") then return true end
+		local node=inst
 		while node do
-			local n = node.Name or ""
-			if #n >= 4 and string.sub(n, 1, 4) == "psy_" then return true end
-			node = node.Parent
+			if string.sub(node.Name or "",1,4)=="psy_" then return true end
+			node=node.Parent
 		end
 		return false
 	end
-	local function fbApply(d)
-		if d:IsA("Terrain") or fbIsPsy(d) then return end
-		if d:IsA("BasePart") then
-			if FB.saved[d] == nil then FB.saved[d] = { CastShadow = d.CastShadow } end
-			d.CastShadow = false
+	local function fbRemember(inst, prop)
+		local state=FB.saved[inst]
+		if not state then state={}; FB.saved[inst]=state end
+		if state[prop]==nil then local ok,value=pcall(function() return inst[prop] end); if ok then state[prop]=value end end
+	end
+	local function fbHide(inst)
+		local state=FB.saved[inst]
+		if not state then state={}; FB.saved[inst]=state end
+		if state.parent==nil then state.parent=inst.Parent end
+		inst.Parent=nil
+	end
+	local function fbOptimize(inst)
+		if not inst.Parent or fbProtected(inst) or inst:IsA("Terrain") then return end
+		local inChar=false; local ancestor=inst:FindFirstAncestorOfClass("Model")
+		while ancestor do if ancestor:FindFirstChildOfClass("Humanoid") then inChar=true; break end; ancestor=ancestor:FindFirstAncestorOfClass("Model") end
+		local touch=(not inChar)
+		if inst:IsA("BasePart") then
+			fbRemember(inst,"CastShadow"); inst.CastShadow=false
+			if touch then
+				fbRemember(inst,"Reflectance"); inst.Reflectance=0
+				if inst.Material~=Enum.Material.Neon and inst.Material~=Enum.Material.Glass and inst.Material~=Enum.Material.ForceField then
+					fbRemember(inst,"Material"); inst.Material=Enum.Material.SmoothPlastic
+				end
+			end
+			if inst:IsA("MeshPart") then
+				fbRemember(inst,"RenderFidelity"); pcall(function() inst.RenderFidelity=Enum.RenderFidelity.Performance end)
+				if touch then fbRemember(inst,"TextureID"); inst.TextureID="" end
+			elseif inst:IsA("PartOperation") then fbRemember(inst,"RenderFidelity"); pcall(function() inst.RenderFidelity=Enum.RenderFidelity.Performance end) end
+		elseif inst:IsA("Decal") or inst:IsA("Texture") then
+			if touch then fbRemember(inst,"Transparency"); inst.Transparency=1 end
+		elseif inst:IsA("SurfaceAppearance") then if touch then fbHide(inst) end
+		elseif inst:IsA("ParticleEmitter") or inst:IsA("Smoke") or inst:IsA("Fire") or inst:IsA("Sparkles")
+			or inst:IsA("Trail") or inst:IsA("Beam") or inst:IsA("PostEffect") then
+			if inst.Enabled then fbRemember(inst,"Enabled"); inst.Enabled=false end
+		elseif inst:IsA("Light") then
+			if inst.Shadows then fbRemember(inst,"Shadows"); inst.Shadows=false end
+		elseif inst:IsA("Atmosphere") or inst:IsA("Clouds") or inst:IsA("MaterialVariant") then fbHide(inst)
+		elseif inst:IsA("Explosion") then fbRemember(inst,"Visible"); inst.Visible=false
+		elseif inst:IsA("Humanoid") then fbRemember(inst,"DisplayDistanceType"); fbRemember(inst,"HealthDisplayType");
+			pcall(function() inst.DisplayDistanceType=Enum.HumanoidDisplayDistanceType.None; inst.HealthDisplayType=Enum.HumanoidHealthDisplayType.AlwaysOff end)
 		end
 	end
-	local function fbScan()
-		local list = workspace:GetDescendants()
-		for _, d in ipairs(list) do pcall(fbApply, d) end
+	local function fbApplyGlobals()
+		Lighting.GlobalShadows=false; Lighting.ShadowSoftness=0; Lighting.EnvironmentSpecularScale=0
+		pcall(function() MaterialService.Use2022Materials=false end)
+		if fbTerrain then
+			pcall(function() fbTerrain.Decoration=false; fbTerrain.WaterWaveSize=0; fbTerrain.WaterWaveSpeed=0; fbTerrain.WaterReflectance=0 end)
+		end
+		pcall(function() workspace.InterpolationThrottling=Enum.InterpolationThrottlingMode.Enabled end)
+		pcall(function() settings().Rendering.QualityLevel=Enum.QualityLevel.Level01 end)
+		pcall(function() UserSettings():GetService("UserGameSettings").SavedQualityLevel=Enum.SavedQualitySetting.QualityLevel1 end)
+	end
+	local function fbEnqueue(inst) FB.tail+=1; FB.queue[FB.tail]=inst end
+	local function fbSweep(root)
+		local list=root:GetDescendants()
+		task.spawn(function()
+			for i,inst in ipairs(list) do
+				if not FB.Enabled then return end
+				pcall(fbOptimize,inst)
+				if i%400==0 then RunService.Heartbeat:Wait() end
+			end
+		end)
+	end
+	local function fbRestore()
+		for inst,state in pairs(FB.saved) do
+			pcall(function()
+				if state.parent then inst.Parent=state.parent end
+				for prop,value in pairs(state) do if prop~="parent" then inst[prop]=value end end
+			end)
+		end
+		FB.saved={}
+		pcall(function() Lighting.GlobalShadows=fbGlobals.shadows; Lighting.ShadowSoftness=fbGlobals.softness; Lighting.EnvironmentSpecularScale=fbGlobals.specular end)
+		pcall(function() workspace.InterpolationThrottling=fbGlobals.interpolation end)
+		if fbGlobals.material2022~=nil then pcall(function() MaterialService.Use2022Materials=fbGlobals.material2022 end) end
+		if fbGlobals.quality~=nil then pcall(function() settings().Rendering.QualityLevel=fbGlobals.quality end) end
+		if fbGlobals.savedQuality~=nil then pcall(function() UserSettings():GetService("UserGameSettings").SavedQualityLevel=fbGlobals.savedQuality end) end
+		if fbTerrain then pcall(function() fbTerrain.Decoration=fbGlobals.decoration; fbTerrain.WaterWaveSize=fbGlobals.waveSize; fbTerrain.WaterWaveSpeed=fbGlobals.waveSpeed; fbTerrain.WaterReflectance=fbGlobals.waterReflect end) end
+		if FB.gui then FB.gui:Destroy(); FB.gui=nil end
+		FB.fpsLabel=nil
 	end
 	local function fbSet(on)
 		if on then
-			fbScan()
-			FB.conn = bind(workspace.DescendantAdded, function(d)
-				if FB.Enabled then pcall(fbApply, d) end
-			end)
-		else
-			if FB.conn then FB.conn:Disconnect() FB.conn = nil end
-			for d, s in pairs(FB.saved) do
-				if d.Parent then
-					pcall(function() if s.CastShadow ~= nil then d.CastShadow = s.CastShadow end end)
+			fbApplyGlobals(); fbSweep(Lighting); fbSweep(workspace)
+			task.spawn(function()
+				local pg=LocalPlayer:WaitForChild("PlayerGui",10)
+				if FB.Enabled and pg then
+					local screen=Instance.new("ScreenGui"); screen.Name="psy_FpsCounter"; screen.ResetOnSpawn=false; screen.IgnoreGuiInset=true; screen.DisplayOrder=20
+					local label=Instance.new("TextLabel"); label.Size=UDim2.fromOffset(90,22); label.Position=UDim2.fromOffset(6,6)
+					label.BackgroundColor3=Color3.new(0,0,0); label.BackgroundTransparency=0.5; label.TextColor3=GREEN
+					label.Font=Enum.Font.Code; label.TextSize=14; label.Text="FPS: --"; label.Parent=screen; screen.Parent=pg; FB.gui=screen; FB.fpsLabel=label
 				end
-			end
-			FB.saved = {}
+			end)
+			local frameCount,fpsClock=0,0
+			FB.fpsConn=RunService.Heartbeat:Connect(function(dt)
+				if not FB.Enabled then return end
+				frameCount+=1; fpsClock+=dt
+				if fpsClock>=0.5 then if FB.fpsLabel then FB.fpsLabel.Text=string.format("FPS: %d",frameCount/fpsClock+0.5) end; frameCount=0; fpsClock=0 end
+				local n=0
+				while FB.head<=FB.tail and n<150 do local inst=FB.queue[FB.head]; FB.queue[FB.head]=nil; FB.head+=1; n+=1; pcall(fbOptimize,inst) end
+				if FB.head>FB.tail then FB.head=1; FB.tail=0 end
+				FB.accumulator+=dt; FB.sweep+=dt
+				if FB.accumulator>=10 then FB.accumulator=0; fbApplyGlobals() end
+				if FB.sweep>=60 then FB.sweep=0; fbSweep(workspace) end
+			end)
+			FB.conn=workspace.DescendantAdded:Connect(fbEnqueue)
+			FB.lightConn=Lighting.DescendantAdded:Connect(fbEnqueue)
+		else
+			if FB.conn then FB.conn:Disconnect(); FB.conn=nil end
+			if FB.lightConn then FB.lightConn:Disconnect(); FB.lightConn=nil end
+			if FB.fpsConn then FB.fpsConn:Disconnect(); FB.fpsConn=nil end
+			fbRestore(); FB.queue={}; FB.head=1; FB.tail=0
 		end
 	end
-	table.insert(cleanups, function()
-		FB.Enabled = false
-		fbSet(false)
-	end)
+	table.insert(cleanups, function() FB.Enabled=false; fbSet(false) end)
 
 	----------------------------------------------------------------
 	-- VISUALS sub-page layout (unified blocks)
