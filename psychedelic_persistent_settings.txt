@@ -3553,7 +3553,9 @@ do
 		if not char or char ~= targetChar or not targetPart:IsDescendantOf(char) then return false end
 		targetHumanoid = humanoid
 		local point, onScreen = camera:WorldToViewportPoint(targetPart.Position)
-		if not onScreen or screenDistance(point, center) > Aim.FOV * 1.5 then return false end
+		-- Keep the lock strictly inside the visible FOV circle; do not retain a
+		-- target in the 1.5x hysteresis area outside the actual reticle radius.
+		if not onScreen or screenDistance(point, center) > Aim.FOV then return false end
 		if Aim.VisibleOnly and not isVisible(camera, targetPart, char) then return false end
 		return true
 	end
@@ -4659,10 +4661,8 @@ do
 	end)
 	----------------------------------------------------------------
 	-- FPS BOOST
-	-- Potato-ify TEXTURES only: flatten every part to Plastic, drop
-	-- reflectance, blank MeshPart TextureID and hide Decal/Texture.
-	-- Does NOT touch render distance, Lighting, or our own visual effects
-	-- (psy_* objects and Terrain are skipped).
+	-- Reduce per-part shadow work only. Never change streaming, render distance,
+	-- materials, textures, transparency, or the visible geometry.
 	----------------------------------------------------------------
 	local FB = { Enabled = false, saved = {}, conn = nil }
 	local function fbIsPsy(d)
@@ -4677,16 +4677,8 @@ do
 	local function fbApply(d)
 		if d:IsA("Terrain") or fbIsPsy(d) then return end
 		if d:IsA("BasePart") then
-			if FB.saved[d] == nil then
-				FB.saved[d] = { Material = d.Material, Reflectance = d.Reflectance, mesh = d:IsA("MeshPart") }
-				if d:IsA("MeshPart") then FB.saved[d].TextureID = d.TextureID end
-			end
-			d.Material = Enum.Material.Plastic
-			d.Reflectance = 0
-			if d:IsA("MeshPart") then d.TextureID = "" end
-		elseif d:IsA("Decal") or d:IsA("Texture") then
-			if FB.saved[d] == nil then FB.saved[d] = { Transparency = d.Transparency } end
-			d.Transparency = 1
+			if FB.saved[d] == nil then FB.saved[d] = { CastShadow = d.CastShadow } end
+			d.CastShadow = false
 		end
 	end
 	local function fbScan()
@@ -4703,15 +4695,7 @@ do
 			if FB.conn then FB.conn:Disconnect() FB.conn = nil end
 			for d, s in pairs(FB.saved) do
 				if d.Parent then
-					pcall(function()
-						if s.mesh ~= nil then
-							d.Material = s.Material
-							d.Reflectance = s.Reflectance
-							if s.mesh then d.TextureID = s.TextureID end
-						elseif s.Transparency ~= nil then
-							d.Transparency = s.Transparency
-						end
-					end)
+					pcall(function() if s.CastShadow ~= nil then d.CastShadow = s.CastShadow end end)
 				end
 			end
 			FB.saved = {}
