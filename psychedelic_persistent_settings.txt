@@ -54,7 +54,7 @@ local CFG = {
 }
 -- Persistent UI settings (requires executor file APIs; safely falls back to session defaults).
 local SETTINGS_FILE = "Psychedelic_settings.json"
-local savedSettings = { features = {}, floats = {}, colors = {}, extras = {} }
+local savedSettings = { features = {}, floats = {}, colors = {}, binds = {}, extras = {} }
 local settingsDirty = false
 local function loadSettings()
 	if type(readfile) ~= "function" or type(isfile) ~= "function" then return end
@@ -67,6 +67,7 @@ local function loadSettings()
 		savedSettings.features = savedSettings.features or {}
 		savedSettings.floats = savedSettings.floats or {}
 		savedSettings.colors = savedSettings.colors or {}
+		savedSettings.binds = savedSettings.binds or {}
 		savedSettings.extras = savedSettings.extras or {}
 	end
 end
@@ -197,7 +198,17 @@ end
 --------------------------------------------------------------------
 local Vis = { Enabled = false, Apply = nil }          -- Korblox + Headless
 local PreviewAPI = { Refresh = nil }                  -- character preview on the right
-local ESP = { Page = nil, Enabled = false, ColorMode = "visibility", Color = Color3.fromRGB(0, 255, 0) } -- ESP controls
+local espSaved = type(savedSettings.extras.esp) == "table" and savedSettings.extras.esp or {}
+savedSettings.extras.esp = espSaved
+local ESP = { Page = nil, Enabled = espSaved.enabled == true, ColorMode = espSaved.colorMode or "visibility",
+	Color = dataToColor(savedSettings.colors.esp, Color3.fromRGB(0, 255, 0)), Fullbright = espSaved.fullbright == true,
+	FixedTime = espSaved.fixedTime == true, Time = tonumber(espSaved.time) or 12 }
+ESP.Save = function()
+	espSaved.enabled, espSaved.colorMode, espSaved.fullbright = ESP.Enabled, ESP.ColorMode, ESP.Fullbright
+	espSaved.fixedTime, espSaved.time = ESP.FixedTime, ESP.Time
+	savedSettings.colors.esp = colorToData(ESP.Color)
+	saveSettings()
+end
 local Aim = { Page = nil, HandleInput = nil }          -- Aim UI + hold-to-aim input bridge
 --------------------------------------------------------------------
 -- Fader: smooth transparency of a whole GUI tree without CanvasGroup
@@ -1901,6 +1912,11 @@ local function createFeature(cfg)
 	local TEXT_X = compact and 18 or (14 + ICON_TILE + 12)
 	local sameIcon = (cfg.offImg == cfg.onImg)
 	local F = { Name = cfg.name, Enabled = false, Bind = nil, ShowFloat = false }
+	local savedBind = savedSettings.binds[F.Name]
+	if type(savedBind) == "table" then
+		if savedBind.kind == "Key" and Enum.KeyCode[savedBind.name] then F.Bind = { Kind = "Key", Key = Enum.KeyCode[savedBind.name] }
+		elseif savedBind.kind == "Mouse" and Enum.UserInputType[savedBind.name] then F.Bind = { Kind = "Mouse", Type = Enum.UserInputType[savedBind.name] } end
+	end
 	F.RefreshBind = function() end
 	local cardH = compact and CARD_H_COMPACT or (simple and CARD_H_SIMPLE or CARD_H)
 	local card = glassPanel(cfg.parent or featScroll, UDim2.fromOffset(14, cfg.y), UDim2.new(1, -28, 0, cardH), 14, 0.88)
@@ -2118,7 +2134,7 @@ end
 --------------------------------------------------------------------
 -- FLY  (WASD / joystick only: you fly where the camera looks)
 --------------------------------------------------------------------
-local Fly = { Enabled = false, Speed = 60 }
+local Fly = { Enabled = false, Speed = math.clamp(tonumber(savedSettings.extras.flySpeed) or 60, 10, 300) }
 local SPEED_MIN, SPEED_MAX = 10, 300
 local flyStop
 do
@@ -2280,6 +2296,8 @@ do
 		idleColor = Color3.fromRGB(205, 209, 219),
 		onChange = function(v)
 			Fly.Speed = v
+			savedSettings.extras.flySpeed = v
+			saveSettings()
 		end,
 	})
 	local function setBtn(text, pos, w, anchor, cb)
@@ -2774,10 +2792,11 @@ do
 		return sw
 	end
 	local chamPanel = controlCard(scrolls.Chams, 10, 116, "Player / NPC Chams", "Ближайшие цели — Highlight; остальные — боксы частей тела.")
-	rowSwitch(chamPanel, 62, "Включить Chams", false, function(v) ESP.Enabled = v end)
+	rowSwitch(chamPanel, 62, "Включить Chams", ESP.Enabled, function(v) ESP.Enabled = v; ESP.Save() end)
 	local modePanel = controlCard(scrolls.Chams, 136, 204, "Цвет подсветки", "Выбор режима отключает Rainbow и другие режимы.")
 	local modes = { "Rainbow", "Visibility", "HP", "Static" }
 	local modeIndex = 2
+	for i, value in ipairs(modes) do if string.lower(value) == ESP.ColorMode then modeIndex = i end end
 	local modeButton = new("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 60),
 		Size = UDim2.fromOffset(142, 32), BackgroundColor3 = WHITE, BackgroundTransparency = 0.92,
 		Text = modes[modeIndex], Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = TEXT,
@@ -2787,29 +2806,31 @@ do
 		modeIndex = modeIndex % #modes + 1
 		ESP.ColorMode = string.lower(modes[modeIndex])
 		modeButton.Text = modes[modeIndex]
+		ESP.Save()
 	end)
 	rowSwitch(modePanel, 108, "Статический цвет", false, function(v)
-		if v then ESP.ColorMode = "static" end
+		if v then ESP.ColorMode = "static"; ESP.Save() end
 	end)
 	local colorButton = new("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 150),
 		Size = UDim2.fromOffset(142, 30), BackgroundColor3 = ESP.Color, Text = "Выбрать цвет",
 		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = WHITE, AutoButtonColor = false,
 		BorderSizePixel = 0, Parent = modePanel }, { corner(nil, 9) })
 	colorButton.Activated:Connect(function()
-		openColorPopup(ESP.Color, function(c) ESP.Color = c; ESP.ColorMode = "static"; colorButton.BackgroundColor3 = c end)
+		openColorPopup(ESP.Color, function(c) ESP.Color = c; ESP.ColorMode = "static"; colorButton.BackgroundColor3 = c; ESP.Save() end)
 	end)
 	local lightPanel = controlCard(scrolls.Visuals, 10, 172, "Освещение", "Настройки применяются локально и повторно при изменении Lighting.")
-	rowSwitch(lightPanel, 58, "Fullbright", false, function(v) ESP.Fullbright = v end)
-	rowSwitch(lightPanel, 100, "Фиксированное время", false, function(v) ESP.FixedTime = v end)
+	rowSwitch(lightPanel, 58, "Fullbright", ESP.Fullbright, function(v) ESP.Fullbright = v; ESP.Save() end)
+	rowSwitch(lightPanel, 100, "Фиксированное время", ESP.FixedTime, function(v) ESP.FixedTime = v; ESP.Save() end)
 	local timeButton = new("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 134),
 		Size = UDim2.fromOffset(142, 28), BackgroundColor3 = WHITE, BackgroundTransparency = 0.92,
-		Text = "Время: 12:00", Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = TEXT,
+		Text = string.format("Время: %02d:00", ESP.Time), Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = TEXT,
 		AutoButtonColor = false, BorderSizePixel = 0, Parent = lightPanel }, { corner(nil, 8) })
 	local selectedTime = 12
 	timeButton.Activated:Connect(function()
 		selectedTime = (selectedTime + 1) % 24
 		ESP.Time = selectedTime
 		timeButton.Text = string.format("Время: %02d:00", selectedTime)
+		ESP.Save()
 	end)
 	placeholder(scrolls.Esp, "ESP", "Сканирование персонажей и NPC включается вместе с Chams.")
 	-- hand the frames to the outside world so the replacement script can use
@@ -3429,21 +3450,22 @@ do
 		end
 		targetPlayer, targetChar, targetHumanoid, targetPart = player, char, humanoid, part
 		lastHealth = -1
-		targetName.Text = player.DisplayName
-		targetUser.Text = "@" .. player.Name
-		targetAvatar.Image = thumbnails[player.UserId] or ""
+		local userId = player:IsA("Player") and player.UserId or nil
+		targetName.Text = player:IsA("Player") and player.DisplayName or player.Name
+		targetUser.Text = player:IsA("Player") and ("@" .. player.Name) or "NPC"
+		targetAvatar.Image = (userId and thumbnails[userId]) or ""
 		targetPanel.Visible = true
 		targetScale.Scale = 0.92
 		tween(targetScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
-		if not thumbnails[player.UserId] and not thumbnailPending[player.UserId] then
-			thumbnailPending[player.UserId] = true
+		if userId and not thumbnails[userId] and not thumbnailPending[userId] then
+			thumbnailPending[userId] = true
 			task.spawn(function()
 				local ok, image = pcall(function()
-					return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+					return Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
 				end)
-				thumbnailPending[player.UserId] = nil
+				thumbnailPending[userId] = nil
 				if ok and image then
-					thumbnails[player.UserId] = image
+					thumbnails[userId] = image
 					if targetPlayer == player then targetAvatar.Image = image end
 				end
 			end)
@@ -3474,24 +3496,38 @@ do
 		local origin = camera.CFrame.Position
 		return workspace:Raycast(origin, part.Position - origin, rayParams) == nil
 	end
-	local function validPlayer(player)
-		if player == LocalPlayer then return nil end
-		local char = player.Character
-		if not char then return nil end
+	local function validPlayer(target)
+		if target == LocalPlayer then return nil end
+		local char = target:IsA("Player") and target.Character or target
+		if not char or not char:IsA("Model") or not char:IsDescendantOf(workspace) then return nil end
+		if char == LocalPlayer.Character then return nil end
 		local humanoid = char:FindFirstChildOfClass("Humanoid")
 		if not humanoid or humanoid.Health <= 0 then return nil end
 		return char, humanoid
 	end
+	local npcCandidates, npcSet = {}, {}
+	local function addNPC(humanoid)
+		local model = humanoid.Parent
+		if not model or not model:IsA("Model") or npcSet[model] or Players:GetPlayerFromCharacter(model) then return end
+		if model ~= LocalPlayer.Character then npcSet[model] = true; table.insert(npcCandidates, model) end
+	end
+	for _, d in ipairs(workspace:GetDescendants()) do if d:IsA("Humanoid") then addNPC(d) end end
+	bind(workspace.DescendantAdded, function(d) if d:IsA("Humanoid") then addNPC(d) end end)
+	bind(workspace.DescendantRemoving, function(d)
+		if d:IsA("Humanoid") and d.Parent and npcSet[d.Parent] then npcSet[d.Parent] = nil end
+	end)
 	local function screenDistance(point, center)
 		local dx, dy = point.X - center.X, point.Y - center.Y
 		return math.sqrt(dx * dx + dy * dy)
 	end
 	local function findTarget(camera, center)
-		local bestPlayer, bestChar, bestHumanoid, bestPart = nil, nil, nil, nil
+		local bestTarget, bestChar, bestHumanoid, bestPart = nil, nil, nil, nil
 		local bestDistance = Aim.FOV
 		local mode = Aim.TargetPart
-		for _, player in ipairs(Players:GetPlayers()) do
-			local char, humanoid = validPlayer(player)
+		local candidates = Players:GetPlayers()
+		for _, model in ipairs(npcCandidates) do if npcSet[model] then table.insert(candidates, model) end end
+		for _, candidate in ipairs(candidates) do
+			local char, humanoid = validPlayer(candidate)
 			if char then
 				for _, name in ipairs(PARTS[mode] or PARTS.Head) do
 					local part = char:FindFirstChild(name)
@@ -3500,7 +3536,7 @@ do
 						if onScreen then
 							local distance = screenDistance(point, center)
 							if distance < bestDistance and (not Aim.VisibleOnly or isVisible(camera, part, char)) then
-								bestPlayer, bestChar, bestHumanoid, bestPart = player, char, humanoid, part
+								bestTarget, bestChar, bestHumanoid, bestPart = candidate, char, humanoid, part
 								bestDistance = distance
 							end
 						end
@@ -3509,7 +3545,7 @@ do
 				end
 			end
 		end
-		return bestPlayer, bestChar, bestHumanoid, bestPart
+		return bestTarget, bestChar, bestHumanoid, bestPart
 	end
 	local function stillValid(camera, center)
 		if not targetPlayer or not targetPart or not targetPart.Parent then return false end
@@ -5007,6 +5043,12 @@ bind(UIS.InputBegan, function(i, gp)
 			return
 		end
 		listening = nil
+		if f.Bind then
+			savedSettings.binds[f.Name] = { kind = f.Bind.Kind, name = (f.Bind.Kind == "Key" and f.Bind.Key or f.Bind.Type).Name }
+		else
+			savedSettings.binds[f.Name] = nil
+		end
+		saveSettings()
 		f.RefreshBind()
 		notify(f.Name .. " keybind: " .. bindName(f.Bind))
 		return
