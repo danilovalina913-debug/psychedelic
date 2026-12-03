@@ -4507,7 +4507,36 @@ do
 	-- characters and the sky. Lighting (where the Sky lives) is never touched,
 	-- so the skybox and any color-correction stay fully colored.
 	----------------------------------------------------------------
-	local GW = { Enabled = false, Strength = 1.0, saved = {}, conn = nil }
+	local GW = { Enabled = false, Strength = 1.0, saved = {}, conn = nil, colorEffect = nil }
+	local Shader = { Enabled = false, color = nil, bloom = nil, rays = nil, originalSpecular = Lighting.EnvironmentSpecularScale }
+	local updateColorFx
+	local function ensureColorEffect()
+		if not GW.colorEffect or not GW.colorEffect.Parent then
+			GW.colorEffect = Instance.new("ColorCorrectionEffect")
+			GW.colorEffect.Name = "psy_grayscale_color"
+			GW.colorEffect.Parent = Lighting
+		end
+		GW.colorEffect.Enabled = true
+		GW.colorEffect.Saturation = -math.clamp(GW.Strength,0,1)
+		GW.colorEffect.Contrast = 0
+		GW.colorEffect.Brightness = 0
+	end
+	local function ensureShaderEffects()
+		if not Shader.color or not Shader.color.Parent then
+			Shader.color=Instance.new("ColorCorrectionEffect"); Shader.color.Name="psy_shader_color"; Shader.color.Parent=Lighting
+			Shader.bloom=Instance.new("BloomEffect"); Shader.bloom.Name="psy_shader_bloom"; Shader.bloom.Intensity=0.22; Shader.bloom.Size=20; Shader.bloom.Threshold=1.15; Shader.bloom.Parent=Lighting
+			Shader.rays=Instance.new("SunRaysEffect"); Shader.rays.Name="psy_shader_rays"; Shader.rays.Intensity=0.07; Shader.rays.Spread=0.8; Shader.rays.Parent=Lighting
+		end
+		Shader.color.Enabled=Shader.Enabled; Shader.bloom.Enabled=Shader.Enabled; Shader.rays.Enabled=Shader.Enabled
+		Shader.color.Saturation=0.18; Shader.color.Contrast=0.12; Shader.color.Brightness=0.015
+		if Shader.Enabled then Lighting.EnvironmentSpecularScale=math.max(Shader.originalSpecular,0.75)
+		else Lighting.EnvironmentSpecularScale=Shader.originalSpecular end
+	end
+	updateColorFx=function()
+		if GW.Enabled then ensureColorEffect()
+		elseif GW.colorEffect then pcall(function() GW.colorEffect:Destroy() end); GW.colorEffect=nil end
+		ensureShaderEffects()
+	end
 	local function gwGray(c)
 		local g = c.R * 0.299 + c.G * 0.587 + c.B * 0.114
 		return Color3.new(g, g, g)
@@ -4547,10 +4576,11 @@ do
 				pcall(function()
 					local g = gwGray(s.Color)
 					if s.part then d.Color = s.Color:Lerp(g, GW.Strength)
-					elseif s.decal then d.Color3 = s.Color:Lerp(g, GW.Strength) end
+						elseif s.decal then d.Color3 = s.Color:Lerp(g, GW.Strength) end
 				end)
 			end
 		end
+		if updateColorFx then updateColorFx() end
 	end
 	local function gwSet(on)
 		if on then
@@ -4558,7 +4588,9 @@ do
 			GW.conn = bind(workspace.DescendantAdded, function(d)
 				if GW.Enabled then pcall(gwApply, d, GW.Strength) end
 			end)
-		else
+		end
+		if updateColorFx then updateColorFx() end
+		if not on then
 			if GW.conn then GW.conn:Disconnect() GW.conn = nil end
 			for d, s in pairs(GW.saved) do
 				if d.Parent then
@@ -4752,7 +4784,8 @@ do
 		end
 	end
 	local function fbApplyGlobals()
-		Lighting.GlobalShadows=false; Lighting.ShadowSoftness=0; Lighting.EnvironmentSpecularScale=0
+		Lighting.GlobalShadows=false; Lighting.ShadowSoftness=0
+		Lighting.EnvironmentSpecularScale=Shader.Enabled and math.max(Shader.originalSpecular,0.75) or 0
 		if fbTerrain then
 			pcall(function() fbTerrain.Decoration=false; fbTerrain.WaterWaveSize=0; fbTerrain.WaterWaveSpeed=0; fbTerrain.WaterReflectance=0 end)
 		end
@@ -4777,7 +4810,10 @@ do
 			end)
 		end
 		FB.saved={}
-		pcall(function() Lighting.GlobalShadows=fbGlobals.shadows; Lighting.ShadowSoftness=fbGlobals.softness; Lighting.EnvironmentSpecularScale=fbGlobals.specular end)
+		pcall(function()
+			Lighting.GlobalShadows=fbGlobals.shadows; Lighting.ShadowSoftness=fbGlobals.softness
+			Lighting.EnvironmentSpecularScale=Shader.Enabled and math.max(Shader.originalSpecular,0.75) or fbGlobals.specular
+		end)
 		pcall(function() workspace.InterpolationThrottling=fbGlobals.interpolation end)
 		if fbTerrain then pcall(function() fbTerrain.Decoration=fbGlobals.decoration; fbTerrain.WaterWaveSize=fbGlobals.waveSize; fbTerrain.WaterWaveSpeed=fbGlobals.waveSpeed; fbTerrain.WaterReflectance=fbGlobals.waterReflect end) end
 		if FB.gui then FB.gui:Destroy(); FB.gui=nil end
@@ -4937,6 +4973,21 @@ do
 			},
 		},
 	}))
+
+	add(featureBlock(visEffectsScroll, Y, {
+		name = "Shaders",
+		onToggle = function(v)
+			Shader.Enabled = v
+			updateColorFx()
+		end,
+	}))
+	table.insert(cleanups, function()
+		Shader.Enabled=false
+		if Shader.color then pcall(function() Shader.color:Destroy() end) end
+		if Shader.bloom then pcall(function() Shader.bloom:Destroy() end) end
+		if Shader.rays then pcall(function() Shader.rays:Destroy() end) end
+		pcall(function() Lighting.EnvironmentSpecularScale=Shader.originalSpecular end)
+	end)
 
 	add(featureBlock(visEffectsScroll, Y, {
 		name = "Skybox",
